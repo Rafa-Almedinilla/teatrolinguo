@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+  <title>TeatroLingo · ALUCINE &amp; Ensayo Teatral</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- CABECERA SUPERIOR -->
+  <header class="app-header">
+    <div class="header-inner">
+      <button id="btnOpenScripts" class="brand-btn" title="Cambiar o añadir guion">
+        <span class="brand-icon">🎭</span>
+        <span style="min-width:0;">
+          <span class="brand-title">
+            <span id="headerScriptTitle">ALUCINE</span>
+            <span style="font-size:11px; color:var(--accent-gold);">▾</span>
+          </span>
+          <span id="headerScriptSub" class="brand-sub">TEATRADOS · Almedinilla</span>
+        </span>
+      </button>
+
+      <nav class="desktop-nav" aria-label="Navegación principal">
+        <button class="nav-tab active" data-nav="path">🗺️ Ruta</button>
+        <button class="nav-tab" data-nav="rehearse">🎙️ Ensayar</button>
+        <button class="nav-tab" data-nav="modes">🎮 Modos</button>
+        <button class="nav-tab" data-nav="script">📖 Libreto</button>
+      </nav>
+
+      <div class="header-stats">
+        <span class="stat-pill" title="Racha de días seguidos">
+          <span>🔥</span>
+          <span id="headerStreak">1</span>
+        </span>
+        <span class="stat-pill" title="Puntos de experiencia totales">
+          <span>⚡</span>
+          <span id="headerXp">0</span>
+        </span>
+        <button id="btnOpenSettings" class="icon-btn" title="Ajustes de ensayo" aria-label="Ajustes">⚙️</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- CONTENIDO PRINCIPAL -->
+  <main class="main-container">
+    <!-- Selector de personaje activo -->
+    <section id="characterBar" class="char-bar" aria-label="Mis personajes"></section>
+
+    <!-- Área principal renderizada por JS -->
+    <div id="mainView"></div>
+  </main>
+
+  <!-- NAVEGACIÓN INFERIOR MÓVIL -->
+  <nav class="mobile-nav" aria-label="Navegación móvil">
+    <button class="nav-tab active" data-nav="path">
+      <span style="font-size:18px;">🗺️</span>
+      <span>Ruta</span>
+    </button>
+    <button class="nav-tab" data-nav="rehearse">
+      <span style="font-size:18px;">🎙️</span>
+      <span>Ensayar</span>
+    </button>
+    <button class="nav-tab" data-nav="modes">
+      <span style="font-size:18px;">🎮</span>
+      <span>Modos</span>
+    </button>
+    <button class="nav-tab" data-nav="script">
+      <span style="font-size:18px;">📖</span>
+      <span>Libreto</span>
+    </button>
+  </nav>
+
+  <!-- OVERLAY DE SESIÓN ACTIVA ESTILO DUOLINGO -->
+  <div id="sessionOverlay" class="session-overlay hidden" role="dialog" aria-modal="true"></div>
+
+  <!-- MODAL GESTOR DE GUIONES UNIVERSALES -->
+  <div id="scriptsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"></div>
+
+  <!-- MODAL DE AJUSTES -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"></div>
+
+  <!-- TOAST -->
+  <div id="toast" class="toast"></div>
+
+  <!-- SCRIPTS MODULARES SIN BUNDLER (Compatible con file:// y HTTP) -->
+  <script defer src="data/alucine.js"></script>
+  <script defer src="js/utils.js"></script>
+  <script defer src="js/storage.js"></script>
+  <script defer src="js/speech.js"></script>
+  <script defer src="js/parser.js"></script>
+  <script defer src="js/exercises.js"></script>
+  <script defer src="js/ui-views.js"></script>
+  <script defer src="js/app.js"></script>
+</body>
+</html>
