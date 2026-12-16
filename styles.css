@@ -1176,3 +1176,224 @@ button, input, textarea, select {
   background: #F43F5E !important;
   color: #FFFFFF !important;
 }
+
+/* BARRA FLOTANTE STOP AUDIO */
+.audio-stop-bar {
+  position: fixed;
+  bottom: 78px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 75;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid rgba(244, 63, 94, 0.55);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  max-width: calc(100vw - 24px);
+}
+
+@media (min-width: 780px) {
+  .audio-stop-bar {
+    bottom: 24px;
+  }
+}
+
+.audio-stop-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #F43F5E;
+  flex-shrink: 0;
+  animation: pulseMic 1.2s infinite;
+}
+
+.audio-stop-label {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 210px;
+}
+
+/* MAPA DE MEMORIA (HEATMAP) */
+.heatmap-card {
+  padding: 16px 18px;
+  margin-bottom: 18px;
+}
+
+.heatmap-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.heatmap-cell {
+  min-width: 34px;
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.1s ease, border-color 0.14s ease;
+}
+
+.heatmap-cell:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-gold);
+}
+
+.heatmap-cell.state-new {
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+}
+
+.heatmap-cell.state-learning {
+  background: rgba(245, 158, 11, 0.18);
+  color: #FCD34D;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.heatmap-cell.state-doubt {
+  background: rgba(244, 63, 94, 0.2);
+  color: #FDA4AF;
+  border-color: rgba(244, 63, 94, 0.45);
+}
+
+.heatmap-cell.state-mastered {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6EE7B7;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.heatmap-cell.state-excluded {
+  background: var(--bg-inset);
+  color: var(--text-muted);
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+
+[data-theme="light"] .heatmap-cell.state-learning { color: #B45309; }
+[data-theme="light"] .heatmap-cell.state-doubt { color: #BE123C; }
+[data-theme="light"] .heatmap-cell.state-mastered { color: #047857; }
+
+/* ESTUDIO ESCUCHAR Y REPETIR */
+.echo-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.echo-phase-banner {
+  padding: 14px 18px;
+  border-radius: 18px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.echo-phase-banner.phase-cue {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.echo-phase-banner.phase-pause {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.echo-phase-banner.phase-reply {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.echo-transport {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* PERSONAJE COMPLETO Y EXCLUSIONES */
+.role-line-card {
+  padding: 15px 18px;
+  border-radius: 18px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.role-line-excluded {
+  opacity: 0.55;
+  border-style: dashed;
+}
+
+.chunk-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.speed-timer-pill {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 900;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.15);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: var(--accent-sky);
+}
+
+/* IMPRESIÓN LIMPIA DEL PERSONAJE COMPLETO */
+@media print {
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+  }
+  .app-header,
+  .mobile-nav,
+  .char-bar,
+  .audio-stop-bar,
+  .toast,
+  .no-print,
+  button {
+    display: none !important;
+  }
+  .main-container {
+    max-width: 100%;
+    padding: 0;
+  }
+  .role-line-card,
+  .libreto-turn {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    border: 1px solid #CBD5E1 !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+  .libreto-blur {
+    filter: none !important;
+  }
+  .stage-dir {
+    color: #475569 !important;
+  }
+}

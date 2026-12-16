@@ -46,16 +46,34 @@
     return U().formatTheatricalText(item.cue);
   }
 
+  function toInitialsHtml(rawText) {
+    const tokens = U().tokenizeDialogue(rawText);
+    return tokens
+      .map(t => {
+        if (t.type === "tag") return `<span class="costume-tag">${U().escapeHtml(t.text.slice(1, -1))}</span>`;
+        if (t.type === "dir") return `<span class="stage-dir">${U().escapeHtml(t.text)}</span>`;
+        if (t.type === "word") {
+          const dots = "•".repeat(Math.max(1, Math.min(5, t.text.length - 1)));
+          return `<strong>${U().escapeHtml(t.text.charAt(0))}</strong><span style="color:var(--text-muted);">${dots}</span>`;
+        }
+        return U().escapeHtml(t.text);
+      })
+      .join("");
+  }
+
   function renderCharacterBar(app) {
     const script = app.script;
     const data = app.data;
+    const excludedSet = S().getExcludedIds(script.id);
     const myChars = script.myCharacters && script.myCharacters.length > 0
       ? script.myCharacters
       : script.characters.map(c => c.id);
 
     const pills = myChars.map(cid => {
       const meta = E().getCharMeta(script, cid);
-      const items = E().buildCueItems(script, [cid]);
+      const raw = E().buildCueItems(script, [cid]);
+      const items = E().filterActiveItems(raw, excludedSet);
+      const omitted = raw.length - items.length;
       const masteredCount = items.filter(it => S().getLineProgress(script.id, it.id).mastery >= 75).length;
       const pct = items.length ? Math.round((masteredCount / items.length) * 100) : 0;
       const active = data.activeCharacterFilter === cid;
@@ -73,7 +91,7 @@
               <span class="char-dot"></span>
               <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${U().escapeHtml(meta.name)}</span>
             </span>
-            <span class="char-count-badge">${items.length}</span>
+            <span class="char-count-badge">${items.length}${omitted > 0 ? ` <span style="font-weight:600;opacity:0.65;">(-${omitted})</span>` : ""}</span>
           </div>
           <div style="font-size:11px;color:var(--text-muted);display:flex;justify-content:space-between;">
             <span>${U().escapeHtml(meta.sceneLabel || meta.actor || "")}</span>
@@ -85,7 +103,8 @@
     });
 
     if (myChars.length > 1) {
-      const allItems = E().buildCueItems(script, myChars);
+      const rawAll = E().buildCueItems(script, myChars);
+      const allItems = E().filterActiveItems(rawAll, excludedSet);
       const allMastered = allItems.filter(it => S().getLineProgress(script.id, it.id).mastery >= 75).length;
       const allPct = allItems.length ? Math.round((allMastered / allItems.length) * 100) : 0;
       const active = data.activeCharacterFilter === "ALL_MINE";
@@ -118,15 +137,42 @@
 
   // ================= VISTA 1: RUTA DUOLINGO =================
   function renderPathView(app) {
-    const { script, data, allItems } = app;
+    const { script, data, allItems, rawItems } = app;
     const profile = data.profile;
     const dailyPct = Math.min(100, Math.round((profile.dailyXp / (profile.dailyGoal || 60)) * 100));
 
+    const now = Date.now();
     const doubtsCount = allItems.filter(it => S().getLineProgress(script.id, it.id).doubt).length;
+    const dueCount = allItems.filter(it => S().isDueForReview(S().getLineProgress(script.id, it.id), now)).length;
     const masteredCount = allItems.filter(it => S().getLineProgress(script.id, it.id).mastery >= 75).length;
     const overallPct = allItems.length ? Math.round((masteredCount / allItems.length) * 100) : 0;
 
-    // Agrupar items por escena y beat
+    const excludedCount = rawItems.length - allItems.length;
+    const activeSongsCount = allItems.filter(it => it.isSong).length;
+
+    // Mapa de Memoria (Heatmap)
+    const heatmapCells = rawItems
+      .map(it => {
+        const prog = S().getLineProgress(script.id, it.id);
+        let cls = "state-new";
+        if (prog.excluded) cls = "state-excluded";
+        else if (prog.doubt) cls = "state-doubt";
+        else if (prog.mastery >= 75) cls = "state-mastered";
+        else if (prog.attempts > 0 || prog.mastery > 0) cls = "state-learning";
+
+        const labelPrefix = rawItems.some(r => r.character !== it.character) ? `${it.character.slice(0, 1)}#` : "#";
+        return `<button
+          type="button"
+          class="heatmap-cell ${cls}"
+          data-action="heatmap-jump"
+          data-line-id="${U().escapeHtml(it.id)}"
+          data-char="${U().escapeHtml(it.character)}"
+          title="${U().escapeHtml(it.characterName)} #${it.num} · ${prog.excluded ? "Omitida" : `${prog.mastery}% dominada`}"
+        >${labelPrefix}${it.num}</button>`;
+      })
+      .join("");
+
+    // Agrupar items activos por escena y beat
     const beatsList = [];
     script.scenes.forEach(scene => {
       const sceneBeats = scene.beats || [];
@@ -162,7 +208,6 @@
         const r = 36;
         const circ = 2 * Math.PI * r;
         const dashOffset = circ - (avgMastery / 100) * circ;
-
         const starsStr = "★".repeat(stars) + "☆".repeat(3 - stars);
 
         return `
@@ -199,6 +244,7 @@
                   ▶ Lección Duolingo
                 </button>
                 <button class="mini-chip-btn" data-action="rehearse-beat" data-beat-id="${U().escapeHtml(beat.id)}">🎙️ Pies</button>
+                <button class="mini-chip-btn" data-action="echo-beat" data-beat-id="${U().escapeHtml(beat.id)}">🔁 Eco</button>
                 <button class="mini-chip-btn" data-action="mode-beat" data-mode="cloze" data-beat-id="${U().escapeHtml(beat.id)}">🧩 Huecos</button>
                 <button class="mini-chip-btn" data-action="mode-beat" data-mode="order" data-beat-id="${U().escapeHtml(beat.id)}">🔤 Ordenar</button>
                 <button class="mini-chip-btn" data-action="mode-beat" data-mode="quiz-reply" data-beat-id="${U().escapeHtml(beat.id)}">🎯 Test</button>
@@ -226,25 +272,54 @@
 
         <div class="flex-row">
           <button class="duo-btn duo-btn-green duo-btn-sm" data-action="start-smart-review">
-            🧠 Repaso Inteligente ${doubtsCount > 0 ? `(${doubtsCount} dudosas)` : ""}
+            🧠 Repaso Inteligente ${dueCount > 0 ? `(${dueCount} pendientes)` : doubtsCount > 0 ? `(${doubtsCount} dudosas)` : ""}
           </button>
-          <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="go-rehearse">
-            🎙️ Pie y Réplica
+          <button class="duo-btn duo-btn-sky duo-btn-sm" data-action="open-echo-view">
+            🔁 Escuchar y Repetir
           </button>
+          <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="open-full-role">
+            🎭 Personaje completo
+          </button>
+          ${
+            activeSongsCount > 0
+              ? `<button class="mini-chip-btn" data-action="exclude-songs" title="Oculta canciones o playbacks de los ensayos">🎵 Omitir canciones (${activeSongsCount})</button>`
+              : ""
+          }
+          ${
+            excludedCount > 0
+              ? `<button class="mini-chip-btn" data-action="restore-all-excluded">↩️ Restaurar omitidas (${excludedCount})</button>`
+              : ""
+          }
         </div>
       </section>
 
+      <section class="surface-card heatmap-card">
+        <div class="row-between">
+          <div>
+            <strong style="font-size:13px;">🗺️ Mapa de Memoria (${rawItems.length} intervenciones)</strong>
+            <span style="font-size:11px;color:var(--text-secondary);margin-left:6px;">Pulsa un número para ensayarlo directo</span>
+          </div>
+          <div class="flex-row" style="font-size:11px;color:var(--text-secondary);">
+            <span>🟢 Dominada</span>
+            <span>🟡 En curso</span>
+            <span>🔴 Dudosa</span>
+            ${excludedCount > 0 ? `<span>🚫 Omitida</span>` : ""}
+            <button class="mini-chip-btn" data-action="path-toggle-heatmap">${app.showHeatmap ? "Ocultar" : "Mostrar"}</button>
+          </div>
+        </div>
+        ${app.showHeatmap ? `<div class="heatmap-grid">${heatmapCells}</div>` : ""}
+      </section>
+
       <div class="path-container">
-        ${nodesHtml || `<div class="surface-card" style="padding:32px;text-align:center;">No hay frases asignadas a este personaje.</div>`}
+        ${nodesHtml || `<div class="surface-card" style="padding:32px;text-align:center;">No hay frases activas. Si has omitido frases o canciones, puedes restaurarlas arriba.</div>`}
       </div>
     `;
   }
 
-  // ================= VISTA 2: ENSAYAR (Pie y Réplica + Voz + Manos Libres) =================
+  // ================= VISTA 2: ENSAYAR (Pie y Réplica + Voz + Manos Libres + Frases) =================
   function renderRehearseView(app) {
     const { script, allItems, rehearse } = app;
 
-    // Construir lista filtrada según beat, dudosas y orden
     const deck = app.getRehearseDeck();
     const beatsOptions = [];
     script.scenes.forEach(sc => {
@@ -280,6 +355,9 @@
           <button class="duo-btn duo-btn-sm ${rehearse.onlyDoubts ? "duo-btn-gold" : "duo-btn-ghost"}" data-action="rehearse-toggle-doubts">
             ⭐ Dudosas
           </button>
+          <button class="duo-btn duo-btn-sm duo-btn-ghost" data-action="open-echo-view" title="Modo Escuchar y Repetir">
+            🔁 Escuchar y Repetir
+          </button>
           <button class="duo-btn duo-btn-sm ${rehearse.handsFreeActive ? "duo-btn-rose" : "duo-btn-sky"}" data-action="toggle-handsfree">
             ${rehearse.handsFreeActive ? "⏹ Parar Manos Libres" : "🎧 Manos Libres"}
           </button>
@@ -306,9 +384,45 @@
     const prog = S().getLineProgress(script.id, item.id);
     const pct = Math.round(((idx + 1) / deck.length) * 100);
 
-    // Pista escalonada de la réplica
+    const hasPrevCtx = item.prevContextTurns && item.prevContextTurns.length > 0;
+    const prevContextHtml =
+      hasPrevCtx && rehearse.showPrevContext
+        ? `
+          <div style="margin-bottom:10px;padding:10px 12px;border-radius:12px;background:var(--bg-surface);border:1px dashed var(--border-strong);font-size:12px;">
+            <div style="font-weight:800;color:var(--text-muted);margin-bottom:4px;">📜 Contexto justo anterior:</div>
+            ${item.prevContextTurns
+              .map(pt =>
+                pt.type === "stage"
+                  ? `<div class="stage-dir" style="margin-bottom:3px;">${U().escapeHtml(pt.text)}</div>`
+                  : `<div style="margin-bottom:3px;"><strong>${U().escapeHtml(pt.speaker)}:</strong> ${U().formatTheatricalText(pt.text)}</div>`
+              )
+              .join("")}
+          </div>
+        `
+        : "";
+
+    // Pista escalonada o por frases
     let replyBodyHtml = "";
-    if (rehearse.revealLevel === 0) {
+    if (rehearse.revealLevel === 4 && item.sentences && item.sentences.length > 0) {
+      const shownCount = Math.min(item.sentences.length, Math.max(1, rehearse.sentenceRevealCount || 1));
+      const shownText = item.sentences.slice(0, shownCount).join(" ");
+      replyBodyHtml = `
+        <div class="reply-box" style="border-color:${COLOR_HEX[item.color] || "var(--accent-gold)"};">
+          <div class="row-between" style="margin-bottom:10px;">
+            <span class="badge badge-amber">✂️ Frase ${shownCount} de ${item.sentences.length}</span>
+            <div class="flex-row">
+              ${
+                shownCount < item.sentences.length
+                  ? `<button class="duo-btn duo-btn-gold duo-btn-sm" data-action="rehearse-next-sentence">+ Siguiente frase</button>`
+                  : ""
+              }
+              <button class="mini-chip-btn" data-action="rehearse-set-reveal" data-level="3">Ver completo</button>
+            </div>
+          </div>
+          <div class="script-reply-text" style="font-weight:600;">${U().escapeHtml(shownText)}</div>
+        </div>
+      `;
+    } else if (rehearse.revealLevel === 0) {
       replyBodyHtml = `
         <div class="reply-hidden-box" data-action="rehearse-step-reveal">
           <button class="duo-btn duo-btn-gold" type="button">👁️ Mostrar mi réplica</button>
@@ -318,30 +432,16 @@
         </div>
       `;
     } else if (rehearse.revealLevel === 1) {
-      // Solo iniciales
-      const tokens = U().tokenizeDialogue(item.reply);
-      const masked = tokens
-        .map(t => {
-          if (t.type === "tag") return `<span class="costume-tag">${U().escapeHtml(t.text.slice(1, -1))}</span>`;
-          if (t.type === "dir") return `<span class="stage-dir">${U().escapeHtml(t.text)}</span>`;
-          if (t.type === "word") {
-            const dots = "•".repeat(Math.max(1, Math.min(5, t.text.length - 1)));
-            return `<strong>${U().escapeHtml(t.text.charAt(0))}</strong><span style="color:var(--text-muted);">${dots}</span>`;
-          }
-          return U().escapeHtml(t.text);
-        })
-        .join("");
       replyBodyHtml = `
         <div class="reply-box">
           <div class="row-between" style="margin-bottom:8px;">
             <span class="badge badge-amber">Pista: Solo iniciales</span>
             <button class="mini-chip-btn" data-action="rehearse-set-reveal" data-level="3">Ver todo</button>
           </div>
-          <div class="script-reply-text">${masked}</div>
+          <div class="script-reply-text">${toInitialsHtml(item.reply)}</div>
         </div>
       `;
     } else if (rehearse.revealLevel === 2) {
-      // 50% palabras visibles
       const tokens = U().tokenizeDialogue(item.reply);
       let wCount = 0;
       const half = tokens
@@ -372,7 +472,14 @@
         <div class="reply-box" style="border-color:${COLOR_HEX[item.color] || "var(--accent-gold)"};">
           <div class="row-between" style="margin-bottom:10px;">
             <span class="badge ${getBadgeClass(item.color)}">Tu réplica · ${U().escapeHtml(item.characterName)}</span>
-            <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="speak-rehearse-reply">🔊 Escuchar</button>
+            <div class="flex-row">
+              ${
+                app.isSpeaking
+                  ? `<button class="duo-btn duo-btn-rose duo-btn-sm" data-action="stop-all-audio">⏹ Parar</button>`
+                  : ""
+              }
+              <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="speak-rehearse-reply">🔊 Escuchar</button>
+            </div>
           </div>
           <div class="script-reply-text" style="font-weight:600;">${U().formatTheatricalText(item.reply)}</div>
         </div>
@@ -411,11 +518,14 @@
               rehearse.handsFreeStatus || "Reproduciendo pie..."
             )}</div>
           </div>
-          ${
-            rehearse.handsFreeCountdown > 0
-              ? `<span class="badge badge-sky" style="font-size:14px;padding:6px 12px;">⏱ ${rehearse.handsFreeCountdown}s</span>`
-              : ""
-          }
+          <div class="flex-row">
+            ${
+              rehearse.handsFreeCountdown > 0
+                ? `<span class="badge badge-sky" style="font-size:14px;padding:6px 12px;">⏱ ${rehearse.handsFreeCountdown}s</span>`
+                : ""
+            }
+            <button class="duo-btn duo-btn-rose duo-btn-sm" data-action="stop-all-audio">⏹ Parar</button>
+          </div>
         </div>
       `
       : "";
@@ -438,8 +548,14 @@
     )} #${item.num}</span>
               ${prog.mastery >= 75 ? `<span class="badge badge-green">✓ Dominada (${prog.mastery}%)</span>` : ""}
               ${prog.doubt ? `<span class="badge badge-amber">★ Dudosa</span>` : ""}
+              ${item.isSong ? `<span class="badge badge-violet">🎵 Canción</span>` : ""}
             </div>
-            <span class="badge">${idx + 1} / ${deck.length}</span>
+            <div class="flex-row">
+              <button class="mini-chip-btn" data-action="toggle-exclude-line" data-line-id="${U().escapeHtml(item.id)}" title="Quitar esta frase de los ensayos (puedes restaurarla cuando quieras)">
+                🚫 Quitar frase
+              </button>
+              <span class="badge">${idx + 1} / ${deck.length}</span>
+            </div>
           </div>
 
           <!-- BLOQUE PIE -->
@@ -449,13 +565,27 @@
                 🎯 Tu pie · ${U().escapeHtml(item.cueSpeaker)}
               </span>
               <div class="flex-row">
+                ${
+                  hasPrevCtx
+                    ? `<button class="mini-chip-btn" data-action="rehearse-toggle-context">${
+                        rehearse.showPrevContext ? "Ocultar contexto" : "📜 Contexto anterior"
+                      }</button>`
+                    : ""
+                }
                 <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;color:var(--text-secondary);cursor:pointer;">
                   <input type="checkbox" ${app.data.settings.autoSpeakCue ? "checked" : ""} data-action="toggle-auto-cue" />
                   Auto-pie
                 </label>
+                ${
+                  app.isSpeaking
+                    ? `<button class="duo-btn duo-btn-rose duo-btn-sm" data-action="stop-all-audio">⏹ Parar</button>`
+                    : ""
+                }
                 <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="speak-rehearse-cue">🔊 Escuchar pie</button>
               </div>
             </div>
+
+            ${prevContextHtml}
 
             ${
               item.context
@@ -470,10 +600,15 @@
 
           <!-- Selector de nivel de pista -->
           <div class="row-between" style="margin-bottom:12px;">
-            <div class="segmented">
+            <div class="segmented" style="flex-wrap:wrap;">
               <button class="seg-btn ${rehearse.revealLevel === 0 ? "active" : ""}" data-action="rehearse-set-reveal" data-level="0">Oculto</button>
               <button class="seg-btn ${rehearse.revealLevel === 1 ? "active" : ""}" data-action="rehearse-set-reveal" data-level="1">Iniciales</button>
               <button class="seg-btn ${rehearse.revealLevel === 2 ? "active" : ""}" data-action="rehearse-set-reveal" data-level="2">50% Pistas</button>
+              ${
+                item.sentences && item.sentences.length >= 2
+                  ? `<button class="seg-btn ${rehearse.revealLevel === 4 ? "active" : ""}" data-action="rehearse-set-reveal" data-level="4">✂️ Por frases (${item.sentences.length})</button>`
+                  : ""
+              }
               <button class="seg-btn ${rehearse.revealLevel === 3 ? "active" : ""}" data-action="rehearse-set-reveal" data-level="3">Todo</button>
             </div>
 
@@ -530,6 +665,195 @@
     `;
   }
 
+  // ================= VISTA DEDICADA: ESCUCHAR Y REPETIR (AUDIO ECO) =================
+  function renderEchoView(app) {
+    const { script, allItems, echo } = app;
+    const deck = app.getEchoDeck();
+
+    const beatsOptions = [];
+    script.scenes.forEach(sc => {
+      (sc.beats || []).forEach(b => {
+        if (allItems.some(it => it.beatId === b.id)) {
+          beatsOptions.push({ id: b.id, label: `${sc.title} · ${b.title}` });
+        }
+      });
+    });
+
+    const headerBar = `
+      <div class="surface-card" style="padding:18px 20px;margin-bottom:14px;">
+        <div class="row-between" style="margin-bottom:12px;">
+          <div class="flex-row">
+            <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="go-path">← Ruta</button>
+            <div>
+              <h2 style="margin:0;font-size:17px;font-weight:900;">🔁 Estudio Escuchar y Repetir</h2>
+              <div style="font-size:12px;color:var(--text-secondary);">Entrena de oído: escucha el pie o la frase, repite en la pausa y comprueba</div>
+            </div>
+          </div>
+
+          <div class="flex-row">
+            <select class="app-select" style="width:auto;padding:7px 11px;font-size:12px;font-weight:700;" data-action="echo-beat-filter">
+              <option value="ALL" ${echo.beatFilter === "ALL" ? "selected" : ""}>Todos los bloques (${allItems.length})</option>
+              ${beatsOptions
+                .map(
+                  b =>
+                    `<option value="${U().escapeHtml(b.id)}" ${echo.beatFilter === b.id ? "selected" : ""}>${U().escapeHtml(
+                      b.label
+                    )}</option>`
+                )
+                .join("")}
+            </select>
+            <button class="duo-btn duo-btn-sm ${echo.onlyDoubts ? "duo-btn-gold" : "duo-btn-ghost"}" data-action="echo-toggle-doubts">
+              ⭐ Dudosas
+            </button>
+          </div>
+        </div>
+
+        <div class="row-between" style="gap:10px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+          <div class="segmented" style="flex-wrap:wrap;">
+            <button class="seg-btn ${echo.pattern === "cue-pause-reply" ? "active" : ""}" data-action="echo-pattern" data-pattern="cue-pause-reply">
+              🎯 Pie → Pausa → Tu réplica
+            </button>
+            <button class="seg-btn ${echo.pattern === "reply-pause" ? "active" : ""}" data-action="echo-pattern" data-pattern="reply-pause">
+              🔁 Eco: Réplica → Pausa
+            </button>
+            <button class="seg-btn ${echo.pattern === "reply-only" ? "active" : ""}" data-action="echo-pattern" data-pattern="reply-only">
+              🎧 Audiolibro de mi papel
+            </button>
+          </div>
+
+          <div class="flex-row">
+            <div class="segmented">
+              <button class="seg-btn ${!echo.loopSingle && echo.repeats === 1 ? "active" : ""}" data-action="echo-repeats" data-val="1">1×</button>
+              <button class="seg-btn ${!echo.loopSingle && echo.repeats === 2 ? "active" : ""}" data-action="echo-repeats" data-val="2">2×</button>
+              <button class="seg-btn ${!echo.loopSingle && echo.repeats === 3 ? "active" : ""}" data-action="echo-repeats" data-val="3">3×</button>
+              <button class="seg-btn ${echo.loopSingle ? "active" : ""}" data-action="echo-toggle-loop-single" title="Repetir esta frase en bucle">∞ Bucle</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="row-between" style="margin-top:12px;font-size:12px;color:var(--text-secondary);">
+          <label style="display:inline-flex;align-items:center;gap:8px;">
+            <span>Pausa para repetir: <strong>${echo.pauseSec}s</strong></span>
+            <input type="range" min="2" max="15" step="1" value="${echo.pauseSec}" data-action="echo-pause-range" />
+          </label>
+
+          <div class="flex-row">
+            <label style="display:inline-flex;align-items:center;gap:6px;">
+              <span>Velocidad:</span>
+              <select class="app-select" style="width:auto;padding:4px 8px;font-size:12px;" data-action="echo-rate">
+                <option value="0.8" ${Number(echo.rate) === 0.8 ? "selected" : ""}>0.8×</option>
+                <option value="0.9" ${Number(echo.rate) === 0.9 ? "selected" : ""}>0.9×</option>
+                <option value="1" ${Number(echo.rate) === 1 ? "selected" : ""}>1.0×</option>
+                <option value="1.15" ${Number(echo.rate) === 1.15 ? "selected" : ""}>1.15×</option>
+              </select>
+            </label>
+
+            <button class="duo-btn duo-btn-sm ${echo.hideText ? "duo-btn-gold" : "duo-btn-ghost"}" data-action="echo-toggle-hide">
+              ${echo.hideText ? "👁️ Mostrar texto" : "🙈 Modo solo oído"}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    if (deck.length === 0) {
+      return `${headerBar}<div class="surface-card" style="padding:32px;text-align:center;">No hay frases activas en este filtro.</div>`;
+    }
+
+    const idx = Math.min(echo.index, deck.length - 1);
+    const item = deck[idx];
+    const prog = S().getLineProgress(script.id, item.id);
+
+    const phaseClass =
+      echo.active && echo.phase === "cue"
+        ? "phase-cue"
+        : echo.active && echo.phase === "pause"
+        ? "phase-pause"
+        : echo.active && echo.phase === "reply"
+        ? "phase-reply"
+        : "";
+
+    let phaseTitle = "Listo para empezar · Pulsa ▶ Reproducir";
+    if (echo.active) {
+      if (echo.phase === "cue") phaseTitle = `🔊 Escuchando pie de ${item.cueSpeaker}...`;
+      else if (echo.phase === "pause") phaseTitle = `🗣️ ¡TU TURNO! Repite en voz alta`;
+      else if (echo.phase === "reply") phaseTitle = `🔊 Escuchando tu réplica (${item.characterName})...`;
+    }
+
+    const isBlurred = echo.hideText && !echo.peekCurrent;
+
+    return `
+      <div class="echo-studio">
+        ${headerBar}
+
+        <div class="echo-phase-banner ${phaseClass}">
+          <div>
+            <div style="font-size:14px;font-weight:900;">${U().escapeHtml(phaseTitle)}</div>
+            <div style="font-size:12px;color:var(--text-secondary);">
+              Intervención ${idx + 1} de ${deck.length} · ${
+      echo.loopSingle ? `Bucle infinito (rep. #${echo.repeatNum})` : `Repetición ${echo.repeatNum}/${echo.repeats}`
+    }
+            </div>
+          </div>
+          ${
+            echo.active && echo.phase === "pause" && echo.countdown > 0
+              ? `<span class="badge badge-amber" style="font-size:16px;padding:7px 14px;">⏱ ${echo.countdown}s</span>`
+              : echo.active
+              ? `<button class="duo-btn duo-btn-rose duo-btn-sm" data-action="echo-stop">⏹ Detener</button>`
+              : ""
+          }
+        </div>
+
+        <article class="surface-card" style="padding:20px 22px;border-top:4px solid ${COLOR_HEX[item.color] || "var(--accent-gold)"};">
+          <div class="row-between" style="margin-bottom:12px;">
+            <div class="flex-row">
+              <span class="badge ${getBadgeClass(item.color)}">${U().escapeHtml(item.sceneTitle)} · ${U().escapeHtml(
+      item.characterName
+    )} #${item.num}</span>
+              ${prog.doubt ? `<span class="badge badge-amber">★ Dudosa</span>` : ""}
+            </div>
+            <div class="flex-row">
+              <button class="mini-chip-btn" data-action="echo-toggle-doubt">${prog.doubt ? "★ Dudosa" : "☆ Dudosa"}</button>
+              <button class="mini-chip-btn" data-action="toggle-exclude-line" data-line-id="${U().escapeHtml(item.id)}">🚫 Quitar</button>
+            </div>
+          </div>
+
+          <div class="cue-box" style="margin-bottom:12px;">
+            <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-secondary);margin-bottom:6px;">
+              🎯 Pie · ${U().escapeHtml(item.cueSpeaker)}
+            </div>
+            <div class="script-text ${isBlurred ? "libreto-blur" : ""}" ${isBlurred ? `data-action="echo-peek"` : ""}>
+              ${formatCueHtml(item)}
+            </div>
+          </div>
+
+          <div class="reply-box">
+            <div class="row-between" style="margin-bottom:6px;">
+              <span style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--accent-gold);">
+                🎭 Tu réplica
+              </span>
+              ${isBlurred ? `<span style="font-size:11px;color:var(--text-muted);">Pulsa el texto para espiar</span>` : ""}
+            </div>
+            <div class="script-reply-text ${isBlurred ? "libreto-blur" : ""}" ${isBlurred ? `data-action="echo-peek"` : ""}>
+              ${U().formatTheatricalText(item.reply)}
+            </div>
+          </div>
+
+          <div class="echo-transport" style="margin-top:16px;">
+            <button class="duo-btn duo-btn-ghost duo-btn-sm" ${idx === 0 ? "disabled" : ""} data-action="echo-prev">⏮ Anterior</button>
+            ${
+              echo.active
+                ? `<button class="duo-btn duo-btn-rose" data-action="echo-stop">⏹ Detener audio</button>`
+                : `<button class="duo-btn duo-btn-green" data-action="echo-start">▶ Empezar Escuchar y Repetir</button>`
+            }
+            <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="echo-repeat-current">🔁 Repetir esta</button>
+            <button class="duo-btn duo-btn-ghost duo-btn-sm" ${idx >= deck.length - 1 ? "disabled" : ""} data-action="echo-next">Siguiente ⏭</button>
+          </div>
+        </article>
+      </div>
+    `;
+  }
+
   // ================= VISTA 3: MODOS DE ENTRENAMIENTO =================
   function renderModesView(app) {
     const { script, allItems, modesConfig } = app;
@@ -559,6 +883,7 @@
               <option value="ALL" ${modesConfig.beatFilter === "ALL" ? "selected" : ""}>Todo el personaje (${allItems.length})</option>
               <option value="DOUBTS" ${modesConfig.beatFilter === "DOUBTS" ? "selected" : ""}>Solo Dudosas ⭐</option>
               <option value="WEAK" ${modesConfig.beatFilter === "WEAK" ? "selected" : ""}>Las que peor llevo 🧠</option>
+              <option value="DUE" ${modesConfig.beatFilter === "DUE" ? "selected" : ""}>Pendientes de repaso (SRS) ⏰</option>
               ${beatsOptions
                 .map(
                   b =>
@@ -584,10 +909,21 @@
           <div>
             <div style="font-size:16px;font-weight:800;margin-bottom:4px;">Lección Mixta (Duolingo)</div>
             <div style="font-size:13px;color:var(--text-secondary);line-height:1.45;">
-              Combina test, completar huecos, ordenar frases e iniciales en una sesión guiada con racha y XP.
+              Combina test, completar huecos, ordenar frases e iniciales en una sesión guiada con racha y repaso automático de fallos.
             </div>
           </div>
           <span class="badge badge-amber">Recomendado · 10-14 pasos</span>
+        </button>
+
+        <button class="mode-card" data-action="open-echo-view">
+          <div class="mode-icon">🔁</div>
+          <div>
+            <div style="font-size:16px;font-weight:800;margin-bottom:4px;">Escuchar y Repetir (Audio Eco)</div>
+            <div style="font-size:13px;color:var(--text-secondary);line-height:1.45;">
+              Escucha el pie o tu frase, repítela en voz alta durante la pausa y verifica después. Ideal con auriculares.
+            </div>
+          </div>
+          <span class="badge badge-sky">Audio y repetición</span>
         </button>
 
         <button class="mode-card" data-action="launch-mode" data-mode="cloze">
@@ -644,16 +980,60 @@
           </div>
           <span class="badge badge-teal">Método profesional</span>
         </button>
+
+        <button class="mode-card" data-action="launch-mode" data-mode="free-recall">
+          <div class="mode-icon">✍️</div>
+          <div>
+            <div style="font-size:16px;font-weight:800;margin-bottom:4px;">Escribir de Memoria Libre</div>
+            <div style="font-size:13px;color:var(--text-secondary);line-height:1.45;">
+              Escribe la réplica completa sin ayudas y revisa qué palabras acertaste o te faltaron palabra por palabra.
+            </div>
+          </div>
+          <span class="badge badge-amber">Nivel examen</span>
+        </button>
+
+        <button class="mode-card" data-action="launch-mode" data-mode="speed-cue">
+          <div class="mode-icon">⚡</div>
+          <div>
+            <div style="font-size:16px;font-weight:800;margin-bottom:4px;">Ritmo Escénico (Cadena rápida)</div>
+            <div style="font-size:13px;color:var(--text-secondary);line-height:1.45;">
+              Encadena tus pies en orden cronológico midiendo tu tiempo de reacción. Ideal para ganar agilidad sobre las tablas.
+            </div>
+          </div>
+          <span class="badge badge-green">Cronometrado</span>
+        </button>
       </div>
     `;
   }
 
-  // ================= VISTA 4: LIBRETO COMPLETO + AUDIO ESCENA =================
+  // ================= VISTA 4: LIBRETO (ESCENA COMPLETA + PERSONAJE COMPLETO) =================
   function renderScriptView(app) {
-    const { script, libreto } = app;
+    const { script, libreto, rawItems } = app;
+    const subViewSwitch = `
+      <div class="row-between no-print" style="margin-bottom:12px;">
+        <div class="segmented">
+          <button class="seg-btn ${libreto.subView === "scene" ? "active" : ""}" data-action="libreto-subview" data-subview="scene">
+            🎬 Escena completa
+          </button>
+          <button class="seg-btn ${libreto.subView === "role" ? "active" : ""}" data-action="libreto-subview" data-subview="role">
+            🎭 Personaje completo (${rawItems.length})
+          </button>
+        </div>
+        ${
+          app.isSpeaking
+            ? `<button class="duo-btn duo-btn-rose duo-btn-sm" data-action="stop-all-audio">⏹ Detener audio</button>`
+            : ""
+        }
+      </div>
+    `;
+
+    if (libreto.subView === "role") {
+      return subViewSwitch + renderFullRoleSubView(app);
+    }
+
     const scenes = script.scenes || [];
     const activeScene = scenes.find(s => s.id === libreto.sceneId) || scenes[0];
-    if (!activeScene) return `<div class="surface-card" style="padding:32px;text-align:center;">Sin escenas.</div>`;
+    if (!activeScene) return subViewSwitch + `<div class="surface-card" style="padding:32px;text-align:center;">Sin escenas.</div>`;
 
     const mySet = new Set(script.myCharacters || []);
     const q = (libreto.search || "").trim().toLowerCase();
@@ -689,7 +1069,7 @@
 
         return `
           <div
-            class="libreto-turn ${isPlaying ? "is-playing" : ""}"
+            class="libreto-turn ${isPlaying ? "is-playing" : ""} ${prog.excluded ? "role-line-excluded" : ""}"
             style="${isMine ? `border-left:4px solid ${accent};` : ""}"
           >
             <div class="row-between" style="margin-bottom:8px;">
@@ -699,9 +1079,10 @@
         }</span>
                 ${isMine ? `<span class="badge badge-amber">Tu papel</span>` : ""}
                 ${prog.doubt ? `<span class="badge badge-rose">★ Dudosa</span>` : ""}
+                ${prog.excluded ? `<span class="badge">🚫 Omitida</span>` : ""}
               </div>
 
-              <div class="flex-row">
+              <div class="flex-row no-print">
                 <button class="mini-chip-btn" data-action="libreto-speak-turn" data-turn-id="${U().escapeHtml(turn.id)}" title="Escuchar esta intervención">
                   🔊
                 </button>
@@ -710,6 +1091,9 @@
                     ? `
                     <button class="mini-chip-btn" data-action="libreto-toggle-doubt" data-turn-id="${U().escapeHtml(turn.id)}">
                       ${prog.doubt ? "★ Dudosa" : "☆ Marcar"}
+                    </button>
+                    <button class="mini-chip-btn" data-action="toggle-exclude-line" data-line-id="${U().escapeHtml(turn.id)}">
+                      ${prog.excluded ? "↩️ Incluir" : "🚫 Quitar"}
                     </button>
                     <button class="mini-chip-btn" data-action="libreto-jump" data-turn-id="${U().escapeHtml(turn.id)}" data-char="${U().escapeHtml(
                         turn.speaker
@@ -740,7 +1124,8 @@
       .join("");
 
     return `
-      <section class="surface-card" style="padding:16px 18px;margin-bottom:14px;">
+      ${subViewSwitch}
+      <section class="surface-card no-print" style="padding:16px 18px;margin-bottom:14px;">
         <div class="row-between" style="margin-bottom:12px;">
           <div class="segmented">
             ${scenes
@@ -803,6 +1188,147 @@
     `;
   }
 
+  function renderFullRoleSubView(app) {
+    const { script, rawItems, libreto } = app;
+    const excludedIds = S().getExcludedIds(script.id);
+    const excludedCount = rawItems.filter(it => excludedIds.has(it.id)).length;
+    const activeSongs = rawItems.filter(it => it.isSong && !excludedIds.has(it.id)).length;
+    const q = (libreto.search || "").trim().toLowerCase();
+
+    const visibleItems = rawItems.filter(it => {
+      const prog = S().getLineProgress(script.id, it.id);
+      if (prog.excluded && !libreto.roleShowExcluded) return false;
+      if (libreto.onlyDoubts && !prog.doubt) return false;
+      if (q) {
+        const hay = `${it.characterName} ${it.cue} ${it.reply} ${it.beatTitle}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    let currentBeat = null;
+    const cardsHtml = visibleItems
+      .map(it => {
+        const prog = S().getLineProgress(script.id, it.id);
+        const beatHeader =
+          it.beatId !== currentBeat
+            ? `<div class="path-scene-divider" style="margin:12px 0 4px;"><span class="path-scene-pill">${U().escapeHtml(
+                it.sceneTitle
+              )} · ${U().escapeHtml(it.beatTitle)}</span></div>`
+            : "";
+        currentBeat = it.beatId;
+
+        const isBlurred = libreto.hideMine && !libreto.peekedIds.has(it.id);
+        const accent = COLOR_HEX[it.color] || COLOR_HEX.amber;
+        const replyMarkup = libreto.roleInitialsMode
+          ? toInitialsHtml(it.reply)
+          : U().formatTheatricalText(it.reply);
+
+        return `
+          ${beatHeader}
+          <article class="role-line-card ${prog.excluded ? "role-line-excluded" : ""}" style="border-left:4px solid ${accent};">
+            <div class="row-between" style="margin-bottom:8px;">
+              <div class="flex-row">
+                <span class="badge ${getBadgeClass(it.color)}">${U().escapeHtml(it.characterName)} #${it.num}</span>
+                ${prog.mastery >= 75 ? `<span class="badge badge-green">✓ ${prog.mastery}%</span>` : ""}
+                ${prog.doubt ? `<span class="badge badge-rose">★ Dudosa</span>` : ""}
+                ${it.isSong ? `<span class="badge badge-violet">🎵 Canción</span>` : ""}
+                ${prog.excluded ? `<span class="badge">🚫 Omitida</span>` : ""}
+              </div>
+              <div class="flex-row no-print">
+                <button class="mini-chip-btn" data-action="role-speak-line" data-line-id="${U().escapeHtml(it.id)}" title="Escuchar réplica">🔊</button>
+                <button class="mini-chip-btn" data-action="libreto-toggle-doubt" data-turn-id="${U().escapeHtml(it.id)}">${
+          prog.doubt ? "★" : "☆"
+        }</button>
+                <button class="mini-chip-btn" data-action="toggle-exclude-line" data-line-id="${U().escapeHtml(it.id)}">${
+          prog.excluded ? "↩️ Incluir" : "🚫 Quitar"
+        }</button>
+                <button class="mini-chip-btn" data-action="libreto-jump" data-turn-id="${U().escapeHtml(it.id)}" data-char="${U().escapeHtml(
+          it.character
+        )}">🎙️ Ensayar</button>
+              </div>
+            </div>
+
+            ${
+              libreto.roleShowCues
+                ? `<div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;padding:7px 10px;border-radius:10px;background:var(--bg-inset);">
+                    <strong style="text-transform:uppercase;">Pie (${U().escapeHtml(it.cueSpeaker)}):</strong> ${U().formatTheatricalText(
+                    it.cue
+                  )}
+                  </div>`
+                : ""
+            }
+
+            <div
+              class="script-reply-text ${isBlurred ? "libreto-blur" : ""}"
+              style="font-weight:600;"
+              ${isBlurred ? `data-action="libreto-peek" data-turn-id="${U().escapeHtml(it.id)}" title="Pulsa para espiar"` : ""}
+            >
+              ${replyMarkup}
+            </div>
+
+            ${prog.note ? `<div style="margin-top:6px;font-size:12px;color:var(--accent-gold);">📝 ${U().escapeHtml(prog.note)}</div>` : ""}
+          </article>
+        `;
+      })
+      .join("");
+
+    return `
+      <section class="surface-card no-print" style="padding:16px 18px;margin-bottom:14px;">
+        <div class="row-between" style="margin-bottom:10px;">
+          <div>
+            <h2 style="margin:0;font-size:16px;font-weight:900;">🎭 Papel Completo (${visibleItems.length} líneas mostradas)</h2>
+            <div style="font-size:12px;color:var(--text-secondary);">Vista continua de todo tu personaje para repaso o impresión</div>
+          </div>
+          <div class="flex-row">
+            <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="role-print">🖨️ Imprimir / PDF</button>
+            <button class="duo-btn duo-btn-sky duo-btn-sm" data-action="open-echo-view">🔁 Escuchar y Repetir</button>
+          </div>
+        </div>
+
+        <div class="flex-row" style="margin-bottom:10px;">
+          <button class="duo-btn duo-btn-sm ${libreto.roleShowCues ? "duo-btn-gold" : "duo-btn-ghost"}" data-action="role-toggle-cues">
+            🎯 ${libreto.roleShowCues ? "Ocultar pies" : "Mostrar pies"}
+          </button>
+          <button class="duo-btn duo-btn-sm ${libreto.hideMine ? "duo-btn-gold" : "duo-btn-ghost"}" data-action="libreto-toggle-hide">
+            ${libreto.hideMine ? "👁️ Mostrar texto" : "🙈 Ocultar texto"}
+          </button>
+          <button class="duo-btn duo-btn-sm ${libreto.roleInitialsMode ? "duo-btn-gold" : "duo-btn-ghost"}" data-action="role-toggle-initials">
+            🔤 Solo iniciales
+          </button>
+          <button class="duo-btn duo-btn-sm ${libreto.onlyDoubts ? "duo-btn-rose" : "duo-btn-ghost"}" data-action="libreto-toggle-doubts">
+            ⭐ Dudosas
+          </button>
+          ${
+            excludedCount > 0
+              ? `<button class="mini-chip-btn" data-action="role-toggle-show-excluded">${
+                  libreto.roleShowExcluded ? `Ocultar omitidas (${excludedCount})` : `👁️ Ver omitidas (${excludedCount})`
+                }</button>`
+              : ""
+          }
+          ${
+            activeSongs > 0
+              ? `<button class="mini-chip-btn" data-action="exclude-songs">🎵 Omitir canciones (${activeSongs})</button>`
+              : ""
+          }
+        </div>
+
+        <input
+          type="search"
+          id="libretoSearchInput"
+          class="app-input"
+          placeholder="🔍 Filtrar intervenciones de tu personaje..."
+          value="${U().escapeHtml(libreto.search)}"
+          data-action="libreto-search"
+        />
+      </section>
+
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        ${cardsHtml || `<div class="surface-card" style="padding:32px;text-align:center;">No hay líneas visibles con este filtro.</div>`}
+      </div>
+    `;
+  }
+
   // ================= OVERLAY DE SESIÓN ACTIVA DUOLINGO =================
   function renderSessionOverlay(app) {
     const sess = app.session;
@@ -812,6 +1338,10 @@
       const totalAnswered = sess.totalInitial;
       const accuracy = totalAnswered > 0 ? Math.max(0, Math.round(((totalAnswered - sess.wrongIds.length) / totalAnswered) * 100)) : 100;
       const wrongCount = sess.wrongIds.length;
+      const avgSec =
+        sess.reactionTimes && sess.reactionTimes.length > 0
+          ? (sess.reactionTimes.reduce((a, b) => a + b, 0) / sess.reactionTimes.length).toFixed(1)
+          : null;
 
       return `
         <div class="session-body" style="display:flex;align-items:center;justify-content:center;padding:24px;">
@@ -820,7 +1350,9 @@
             <div class="badge badge-amber" style="margin-bottom:10px;">${U().escapeHtml(sess.title)} completada</div>
             <h2 style="margin:0 0 8px;font-size:28px;font-weight:900;">¡Escena superada!</h2>
             <p style="margin:0 0 24px;color:var(--text-secondary);font-size:14px;">
-              Has entrenado ${totalAnswered} intervenciones con una precisión del <strong>${accuracy}%</strong>.
+              Has entrenado ${totalAnswered} intervenciones con una precisión del <strong>${accuracy}%</strong>${
+        avgSec ? ` · Velocidad media: <strong>${avgSec}s</strong>` : ""
+      }.
             </p>
 
             <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:24px;">
@@ -858,6 +1390,17 @@
       ? `<span class="stat-pill" style="color:#FB7185;">❤️ ${sess.hearts}</span>`
       : "";
 
+    const speakCueToolbar = `
+      <div class="flex-row">
+        ${
+          app.isSpeaking
+            ? `<button class="duo-btn duo-btn-rose duo-btn-sm" data-action="stop-all-audio">⏹ Parar</button>`
+            : ""
+        }
+        <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="session-speak-cue">🔊 Escuchar pie</button>
+      </div>
+    `;
+
     let promptHtml = "";
     let bodyHtml = "";
 
@@ -882,7 +1425,7 @@
               <span style="font-size:11px;font-weight:800;color:var(--text-secondary);text-transform:uppercase;">
                 🎯 Pie · ${U().escapeHtml(item.cueSpeaker)}
               </span>
-              <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="session-speak-cue">🔊 Escuchar pie</button>
+              ${speakCueToolbar}
             </div>
             ${
               item.context
@@ -1000,7 +1543,7 @@
             <span style="font-size:11px;font-weight:800;color:var(--text-secondary);text-transform:uppercase;">
               🎯 Pie · ${U().escapeHtml(item.cueSpeaker)}
             </span>
-            <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="session-speak-cue">🔊 Escuchar pie</button>
+            ${speakCueToolbar}
           </div>
           <div class="script-text">${formatCueHtml(item)}</div>
         </div>
@@ -1035,7 +1578,7 @@
             <span style="font-size:11px;font-weight:800;color:var(--text-secondary);text-transform:uppercase;">
               🎯 Pie · ${U().escapeHtml(item.cueSpeaker)}
             </span>
-            <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="session-speak-cue">🔊 Escuchar pie</button>
+            ${speakCueToolbar}
           </div>
           <div class="script-text">${formatCueHtml(item)}</div>
         </div>
@@ -1101,7 +1644,7 @@
             <span style="font-size:11px;font-weight:800;color:var(--text-secondary);text-transform:uppercase;">
               🎯 Pie · ${U().escapeHtml(item.cueSpeaker)}
             </span>
-            <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="session-speak-cue">🔊 Escuchar pie</button>
+            ${speakCueToolbar}
           </div>
           <div class="script-text">${formatCueHtml(item)}</div>
         </div>
@@ -1136,6 +1679,102 @@
           }
         </div>
       `;
+    } else if (ex.type === "free-recall") {
+      promptHtml = `Escribe tu réplica completa de memoria:`;
+      const evalRes = sess.freeRecallEval;
+
+      bodyHtml = `
+        <div class="cue-box">
+          <div class="row-between" style="margin-bottom:8px;">
+            <span style="font-size:11px;font-weight:800;color:var(--text-secondary);text-transform:uppercase;">
+              🎯 Pie · ${U().escapeHtml(item.cueSpeaker)}
+            </span>
+            ${speakCueToolbar}
+          </div>
+          <div class="script-text">${formatCueHtml(item)}</div>
+        </div>
+
+        <div class="surface-card" style="padding:18px 20px;">
+          <div class="row-between" style="margin-bottom:10px;">
+            <span class="badge ${getBadgeClass(item.color)}">${U().escapeHtml(item.characterName)} #${item.num}</span>
+            <span style="font-size:11px;color:var(--text-secondary);">Se aprueba con ≥80% de coincidencia</span>
+          </div>
+          <textarea
+            id="freeRecallArea"
+            class="app-textarea"
+            rows="4"
+            placeholder="Escribe aquí lo que responde ${U().escapeHtml(item.characterName)}..."
+            data-action="free-recall-input"
+            ${sess.checked ? "disabled" : ""}
+          >${U().escapeHtml(sess.freeRecallText || "")}</textarea>
+
+          ${
+            evalRes
+              ? `
+                <div style="margin-top:12px;padding:12px;border-radius:14px;background:var(--bg-inset);border:1px solid var(--border-subtle);">
+                  <div style="font-size:12px;font-weight:800;margin-bottom:6px;">
+                    Precisión palabra por palabra: <span style="color:${evalRes.scorePct >= 80 ? "var(--accent-green)" : "var(--accent-gold)"};">${evalRes.scorePct}%</span>
+                  </div>
+                  <div>
+                    ${evalRes.words.map(w => `<span class="word-eval-chip word-${w.status}">${U().escapeHtml(w.word)}</span>`).join("")}
+                  </div>
+                </div>
+              `
+              : ""
+          }
+        </div>
+      `;
+    } else if (ex.type === "speed-cue") {
+      promptHtml = `⚡ Ritmo Escénico: di tu respuesta al instante tras el pie`;
+      const elapsedSec = sess.speedElapsed != null ? sess.speedElapsed.toFixed(1) : "0.0";
+
+      bodyHtml = `
+        <div class="cue-box">
+          <div class="row-between" style="margin-bottom:8px;">
+            <span style="font-size:11px;font-weight:800;color:var(--text-secondary);text-transform:uppercase;">
+              🎯 Pie · ${U().escapeHtml(item.cueSpeaker)}
+            </span>
+            <div class="flex-row">
+              <span id="speedTimerPill" class="speed-timer-pill">⏱ ${elapsedSec}s</span>
+              ${speakCueToolbar}
+            </div>
+          </div>
+          ${
+            item.context
+              ? `<div style="margin-bottom:8px;font-size:12px;color:var(--accent-gold);font-weight:600;">🎬 ${U().escapeHtml(
+                  item.context
+                )}</div>`
+              : ""
+          }
+          <div class="script-text">${formatCueHtml(item)}</div>
+        </div>
+
+        <div class="surface-card" style="padding:20px;">
+          ${
+            !sess.speedRevealed
+              ? `
+                <div style="text-align:center;padding:14px 6px;">
+                  <button class="duo-btn duo-btn-gold" data-action="speed-cue-reveal">⚡ ¡La dije! Ver respuesta</button>
+                  <p style="margin:10px 0 0;font-size:12px;color:var(--text-secondary);">Responde en voz alta nada más oír o leer el pie</p>
+                </div>
+              `
+              : `
+                <div style="margin-bottom:14px;">
+                  <div class="badge ${getBadgeClass(item.color)}" style="margin-bottom:8px;">${U().escapeHtml(item.characterName)} #${item.num}</div>
+                  <div class="script-reply-text" style="font-weight:600;">${U().formatTheatricalText(item.reply)}</div>
+                </div>
+                ${
+                  !sess.checked
+                    ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                        <button class="duo-btn duo-btn-rose" data-action="speed-cue-grade" data-ok="0">✗ Me trabé</button>
+                        <button class="duo-btn duo-btn-green" data-action="speed-cue-grade" data-ok="1">✓ ¡La clavé! (${elapsedSec}s)</button>
+                      </div>`
+                    : ""
+                }
+              `
+          }
+        </div>
+      `;
     }
 
     // Determinar si se puede pulsar "Comprobar"
@@ -1148,6 +1787,8 @@
       canCheck = (sess.orderSelected || []).length === ex.solutionTiles.length;
     } else if (ex.type === "first-letter") {
       canCheck = (sess.flUnlockedCount || 0) >= ex.words.length;
+    } else if (ex.type === "free-recall") {
+      canCheck = (sess.freeRecallText || "").trim().length > 0;
     }
 
     const footerClass = sess.checked ? (sess.lastCorrect ? "is-correct" : "is-wrong") : "";
@@ -1165,7 +1806,10 @@
       <div class="session-body">
         <div class="session-inner">
           <div class="row-between" style="margin-bottom:10px;">
-            <h2 style="margin:0;font-size:17px;font-weight:800;">${U().escapeHtml(promptHtml)}</h2>
+            <div class="flex-row">
+              <h2 style="margin:0;font-size:17px;font-weight:800;">${U().escapeHtml(promptHtml)}</h2>
+              ${ex._isRetry ? `<span class="badge badge-rose">🔁 Repaso de fallo</span>` : ""}
+            </div>
             <span class="badge">${sess.index + 1} / ${sess.queue.length}</span>
           </div>
           ${bodyHtml}
@@ -1176,7 +1820,9 @@
         <div class="session-footer-inner">
           ${
             !sess.checked
-              ? `
+              ? ex.type === "speed-cue"
+                ? `<button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="session-skip">Saltar</button><span style="font-size:12px;color:var(--text-secondary);">Evalúa arriba tu velocidad y acierto</span>`
+                : `
                 <button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="session-skip">Saltar</button>
                 <button class="duo-btn duo-btn-green" style="min-width:160px;" ${canCheck ? "" : "disabled"} data-action="session-check">
                   Comprobar
@@ -1185,7 +1831,7 @@
               : `
                 <div style="flex:1;min-width:200px;">
                   <div style="font-size:15px;font-weight:900;color:${sess.lastCorrect ? "var(--accent-green)" : "#FDA4AF"};">
-                    ${sess.lastCorrect ? "¡Clavada! +10 XP ⚡" : "Casi... Repasa la respuesta correcta:"}
+                    ${sess.lastCorrect ? "¡Clavada! +10 XP ⚡" : "Casi... Repasa la respuesta correcta (la volveremos a practicar al final):"}
                   </div>
                   ${
                     !sess.lastCorrect
@@ -1374,9 +2020,12 @@
 
   // ================= MODAL AJUSTES =================
   function renderSettingsModal(app) {
-    const { data, script } = app;
+    const { data, script, rawItems } = app;
     const s = data.settings;
     const voices = SP().getVoices();
+    const excludedIds = S().getExcludedIds(script.id);
+    const excludedCount = rawItems.filter(it => excludedIds.has(it.id)).length;
+    const activeSongs = rawItems.filter(it => it.isSong && !excludedIds.has(it.id)).length;
 
     return `
       <div class="modal-sheet">
@@ -1449,6 +2098,25 @@
             <input type="range" min="3" max="15" step="1" value="${s.handsFreeDelay || 6}" data-action="setting-hf-delay" />
           </div>
 
+          <div style="padding-top:12px;border-top:1px solid var(--border-subtle);">
+            <div style="font-size:13px;font-weight:800;margin-bottom:6px;">🚫 Frases omitidas (ej. canciones o playbacks)</div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;">
+              Actualmente tienes <strong>${excludedCount}</strong> frase(s) omitida(s) en este papel.
+            </div>
+            <div class="flex-row">
+              ${
+                activeSongs > 0
+                  ? `<button class="duo-btn duo-btn-ghost duo-btn-sm" data-action="exclude-songs">🎵 Omitir canciones (${activeSongs})</button>`
+                  : ""
+              }
+              ${
+                excludedCount > 0
+                  ? `<button class="duo-btn duo-btn-green duo-btn-sm" data-action="restore-all-excluded">↩️ Restaurar omitidas (${excludedCount})</button>`
+                  : ""
+              }
+            </div>
+          </div>
+
           ${
             voices.length > 0
               ? `
@@ -1497,6 +2165,7 @@
     renderCharacterBar,
     renderPathView,
     renderRehearseView,
+    renderEchoView,
     renderModesView,
     renderScriptView,
     renderSessionOverlay,

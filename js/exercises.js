@@ -40,6 +40,7 @@
       });
 
       let bufferTurns = [];
+      let fullHistory = [];
 
       scene.turns.forEach(turn => {
         if (turn.type === "line" && targets.has(turn.speaker)) {
@@ -85,6 +86,24 @@
             cue = `(${scene.title}: comienzas tú la escena)`;
           }
 
+          const cleanReply = utils.stripStageDirections(turn.text);
+          const sentences = cleanReply
+            ? cleanReply
+                .split(/(?<=[.!?…])\s+/)
+                .map(s => s.trim())
+                .filter(Boolean)
+            : [];
+
+          const isSong = Boolean(
+            (turn.costumeTag && /canci[oó]n|playback/i.test(turn.costumeTag)) ||
+              /\[canci[oó]n[^\]]*\]|playback/i.test(turn.text)
+          );
+
+          const cueCountInHistory = cueTurns.length;
+          const prevEnd = Math.max(0, fullHistory.length - cueCountInHistory);
+          const prevStart = Math.max(0, prevEnd - 2);
+          const prevContextTurns = fullHistory.slice(prevStart, prevEnd);
+
           items.push({
             id: turn.id,
             scriptId: script.id,
@@ -100,10 +119,13 @@
             cueSpeaker,
             cue,
             cueTurns,
+            prevContextTurns,
             context: turn.cueContext || "",
             costumeTag: turn.costumeTag || "",
+            isSong,
+            sentences,
             reply: turn.text,
-            cleanReply: utils.stripStageDirections(turn.text)
+            cleanReply
           });
 
           bufferTurns = [];
@@ -113,6 +135,7 @@
             bufferTurns = bufferTurns.slice(-4);
           }
         }
+        fullHistory.push(turn);
       });
     });
 
@@ -422,6 +445,25 @@
     return exercises.slice(0, 14);
   }
 
+  function filterActiveItems(items, excludedIdsSet) {
+    if (!excludedIdsSet || excludedIdsSet.size === 0) return items || [];
+    return (items || []).filter(it => !excludedIdsSet.has(it.id));
+  }
+
+  function generateFreeRecall(item) {
+    return {
+      type: "free-recall",
+      item
+    };
+  }
+
+  function generateSpeedCue(item) {
+    return {
+      type: "speed-cue",
+      item
+    };
+  }
+
   /**
    * Construye una sesión libre de cualquier modo específico.
    */
@@ -446,6 +488,10 @@
         exercises.push(generateMultipleChoice(item, pool, "cue"));
       } else if (mode === "first-letter") {
         exercises.push(generateFirstLetterPrompt(item));
+      } else if (mode === "free-recall") {
+        exercises.push(generateFreeRecall(item));
+      } else if (mode === "speed-cue") {
+        exercises.push(generateSpeedCue(item));
       }
     });
     return exercises;
@@ -454,10 +500,13 @@
   const AppExercises = {
     getCharMeta,
     buildCueItems,
+    filterActiveItems,
     generateCloze,
     generateWordOrder,
     generateMultipleChoice,
     generateFirstLetterPrompt,
+    generateFreeRecall,
+    generateSpeedCue,
     buildDuolingoLesson,
     buildModeSession
   };

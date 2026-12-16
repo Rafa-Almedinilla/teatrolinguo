@@ -9,6 +9,7 @@ const ALUCINE_SCRIPT = require(path.join(rootDir, "data", "alucine.js"));
 const AppUtils = require(path.join(rootDir, "js", "utils.js"));
 const AppParser = require(path.join(rootDir, "js", "parser.js"));
 const AppExercises = require(path.join(rootDir, "js", "exercises.js"));
+const AppStorage = require(path.join(rootDir, "js", "storage.js"));
 
 // Make globals available for modules that check globalThis
 globalThis.AppUtils = AppUtils;
@@ -130,4 +131,42 @@ assert.strictEqual(customParsed.scenes.length, 1);
 assert.strictEqual(customParsed.characters.length, 2);
 assert.strictEqual(customParsed.characters[0].actor, "LAURA");
 
-console.log("TODAS LAS VERIFICACIONES PASARON CORRECTAMENTE (94 réplicas, 11 bloques, parser universal).");
+console.log("7. Verificando nuevas funciones de ejercicios (canciones, frases, contexto, modos)...");
+const norman5 = normanItems.find(it => it.id === "norman-5");
+assert(norman5 && norman5.isSong === true, "norman-5 debe detectarse como canción/playback");
+const norman2 = normanItems.find(it => it.id === "norman-2");
+assert(norman2 && norman2.sentences.length >= 3, "norman-2 debe dividirse en múltiples frases");
+assert(norman2.prevContextTurns.length >= 1, "norman-2 debe tener contexto previo");
+
+const excludedSet = new Set(["norman-5"]);
+const filteredNorman = AppExercises.filterActiveItems(normanItems, excludedSet);
+assert.strictEqual(filteredNorman.length, 37, "filterActiveItems debe omitir norman-5");
+
+const frSession = AppExercises.buildModeSession("free-recall", [norman2], normanItems);
+assert.strictEqual(frSession.length, 1);
+assert.strictEqual(frSession[0].type, "free-recall");
+
+const scSession = AppExercises.buildModeSession("speed-cue", [norman2], normanItems);
+assert.strictEqual(scSession.length, 1);
+assert.strictEqual(scSession[0].type, "speed-cue");
+
+console.log("8. Verificando exclusiones y repaso espaciado Leitner en AppStorage...");
+const excl1 = AppStorage.toggleExcluded(ALUCINE_SCRIPT.id, "norman-5");
+assert.strictEqual(excl1, true);
+assert(AppStorage.getExcludedIds(ALUCINE_SCRIPT.id).has("norman-5"));
+const restored = AppStorage.setExcludedBulk(ALUCINE_SCRIPT.id, ["norman-5"], false);
+assert.strictEqual(restored, 1);
+assert(!AppStorage.getExcludedIds(ALUCINE_SCRIPT.id).has("norman-5"));
+
+const afterOk = AppStorage.recordAttempt(ALUCINE_SCRIPT.id, "norman-2", true, 10);
+assert.strictEqual(afterOk.box, 1);
+assert(afterOk.nextReviewAt > Date.now());
+assert.strictEqual(AppStorage.isDueForReview(afterOk, Date.now()), false);
+assert.strictEqual(AppStorage.isDueForReview(afterOk, afterOk.nextReviewAt + 1), true);
+
+const afterErr = AppStorage.recordAttempt(ALUCINE_SCRIPT.id, "norman-2", false, 0);
+assert.strictEqual(afterErr.box, 0);
+assert.strictEqual(afterErr.doubt, true);
+assert.strictEqual(AppStorage.isDueForReview(afterErr, Date.now()), true);
+
+console.log("TODAS LAS VERIFICACIONES PASARON CORRECTAMENTE (94 réplicas, 11 bloques, parser universal, audio/exclusiones/SRS).");

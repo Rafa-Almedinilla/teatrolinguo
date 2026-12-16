@@ -8,7 +8,29 @@
   let cachedVoices = [];
   let sequenceToken = 0;
   let countdownTimer = null;
+  let stepTimeout = null;
   let activeRecognition = null;
+  let speakingState = { active: false, label: "" };
+  const statusListeners = new Set();
+
+  function emitStatus(active, label = "") {
+    speakingState = { active: Boolean(active), label: active ? label : "" };
+    statusListeners.forEach(fn => {
+      try {
+        fn(speakingState.active, speakingState.label);
+      } catch (_) {}
+    });
+  }
+
+  function onStatusChange(fn) {
+    if (typeof fn !== "function") return () => {};
+    statusListeners.add(fn);
+    return () => statusListeners.delete(fn);
+  }
+
+  function isSpeaking() {
+    return speakingState.active;
+  }
 
   function refreshVoices() {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return [];
@@ -83,11 +105,16 @@
       clearInterval(countdownTimer);
       countdownTimer = null;
     }
+    if (stepTimeout) {
+      clearTimeout(stepTimeout);
+      stepTimeout = null;
+    }
     if (isTtsSupported()) {
       try {
         window.speechSynthesis.cancel();
       } catch (_) {}
     }
+    emitStatus(false, "");
   }
 
   function speak(rawText, options = {}) {
@@ -98,6 +125,8 @@
       settings = {},
       readStageDirs = false,
       rate = 1.0,
+      keepStatusOnEnd = false,
+      statusLabel = "",
       onStart,
       onEnd,
       onEmpty
@@ -115,6 +144,7 @@
 
     if (!clean) {
       if (onEmpty) onEmpty("Esta entrada es solo acción escénica");
+      if (!keepStatusOnEnd) emitStatus(false, "");
       if (onEnd) onEnd();
       return;
     }
@@ -131,17 +161,22 @@
     if (voice) utter.voice = voice;
     utter.pitch = pitch;
 
+    const myToken = sequenceToken;
     let finished = false;
     const finishOnce = () => {
       if (finished) return;
       finished = true;
+      if (!keepStatusOnEnd && myToken === sequenceToken) {
+        emitStatus(false, "");
+      }
       if (onEnd) onEnd();
     };
+
+    emitStatus(true, statusLabel || (speakerId ? `Reproduciendo: ${speakerId}` : "Reproduciendo audio"));
 
     utter.onstart = () => {
       if (onStart) onStart();
     };
-    utter.onend = finishOnce;
     utter.onerror = finishOnce;
 
     // Respaldo de seguridad por si algún navegador móvil no dispara onend
@@ -175,11 +210,13 @@
     function runNext() {
       if (token !== sequenceToken) return;
       if (index >= turns.length) {
+        emitStatus(false, "");
         if (onComplete) onComplete();
         return;
       }
 
       const turn = turns[index];
+      emitStatus(true, `Escena · ${turn.speakerId || "TURNO"}`);
       if (onTurnStart) onTurnStart(turn, index);
 
       if (muteMine && turn.isMine) {
@@ -189,6 +226,7 @@
         const totalSec = Math.max(3, Math.min(22, Math.round(baseSec + words * 0.28)));
         let remaining = totalSec;
 
+        emitStatus(true, `¡Tu turno! (${remaining}s)`);
         if (onCountdownTick) onCountdownTick(remaining, totalSec, turn);
         countdownTimer = setInterval(() => {
           if (token !== sequenceToken) {
@@ -197,6 +235,7 @@
             return;
           }
           remaining--;
+          emitStatus(true, `¡Tu turno! (${Math.max(0, remaining)}s)`);
           if (onCountdownTick) onCountdownTick(remaining, totalSec, turn);
           if (remaining <= 0) {
             clearInterval(countdownTimer);
@@ -214,15 +253,195 @@
         settings,
         readStageDirs: Boolean(settings.readStageDirs),
         rate: Number(settings.speechRate) || 1.0,
+        keepStatusOnEnd: true,
+        statusLabel: `Escena · ${turn.speakerId || "TURNO"}`,
         onEnd: () => {
           if (token !== sequenceToken) return;
           index++;
-          setTimeout(runNext, 260);
+          stepTimeout = setTimeout(runNext, 260);
         }
       });
     }
 
     runNext();
+    return () => {
+      if (token === sequenceToken) stop();
+    };
+  }
+
+  /**
+   * Bucle de ensayo "Escuchar y Repetir" (Echo / Shadowing).
+   * pattern: 'cue-pause-reply' | 'reply-pause' | 'reply-only'
+   */
+  function speakEchoLoop(items, options = {}) {
+    stop();
+    if (!items || items.length === 0) return () => {};
+
+    const token = sequenceToken;
+    const utils = getUtils();
+    const {
+      startIndex = 0,
+      pattern = "cue-pause-reply",
+      repeatsPerLine = 1,
+      loopSingle = false,
+      pauseSec = 5,
+      rate = 1.0,
+      settings = {},
+      getCharacterMeta = () => null,
+      onPhase,
+      onComplete
+    } = options;
+
+    let itemIndex = Math.max(0, Math.min(items.length - 1, startIndex));
+    let repeatNum = 1;
+
+    function runPause(totalSec, item, nextFn) {
+      let remaining = totalSec;
+      emitStatus(true, `Repite en voz alta (${remaining}s)`);
+      if (onPhase) {
+        onPhase({
+          itemIndex,
+          repeatNum,
+          totalRepeats: loopSingle ? 0 : repeatsPerLine,
+          phase: "pause",
+          countdown: remaining,
+          totalCountdown: totalSec
+        });
+      }
+
+      countdownTimer = setInterval(() => {
+        if (token !== sequenceToken) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+          return;
+        }
+        remaining--;
+        emitStatus(true, `Repite en voz alta (${Math.max(0, remaining)}s)`);
+        if (onPhase) {
+          onPhase({
+            itemIndex,
+            repeatNum,
+            totalRepeats: loopSingle ? 0 : repeatsPerLine,
+            phase: "pause",
+            countdown: Math.max(0, remaining),
+            totalCountdown: totalSec
+          });
+        }
+        if (remaining <= 0) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+          nextFn();
+        }
+      }, 1000);
+    }
+
+    function advanceAfterRepeat() {
+      if (token !== sequenceToken) return;
+      if (loopSingle) {
+        repeatNum++;
+        stepTimeout = setTimeout(runStep, 450);
+        return;
+      }
+      if (repeatNum < repeatsPerLine) {
+        repeatNum++;
+        stepTimeout = setTimeout(runStep, 450);
+      } else if (itemIndex < items.length - 1) {
+        itemIndex++;
+        repeatNum = 1;
+        stepTimeout = setTimeout(runStep, 550);
+      } else {
+        emitStatus(false, "");
+        if (onComplete) onComplete();
+      }
+    }
+
+    function calcPause(item) {
+      const words = utils.stripStageDirections(item.reply).split(/\s+/).filter(Boolean).length;
+      const base = Math.max(2, Math.min(15, Number(pauseSec) || 5));
+      return Math.max(2, Math.min(22, Math.round(base + words * 0.25)));
+    }
+
+    function speakReplyPhase(item, afterFn) {
+      if (token !== sequenceToken) return;
+      emitStatus(true, `Tu réplica · ${item.characterName || item.character} #${item.num}`);
+      if (onPhase) {
+        onPhase({
+          itemIndex,
+          repeatNum,
+          totalRepeats: loopSingle ? 0 : repeatsPerLine,
+          phase: "reply",
+          countdown: 0,
+          totalCountdown: 0
+        });
+      }
+      speak(item.reply, {
+        speakerId: item.character,
+        characterMeta: getCharacterMeta(item.character),
+        settings,
+        readStageDirs: Boolean(settings.readStageDirs),
+        rate,
+        keepStatusOnEnd: true,
+        statusLabel: `Tu réplica · #${item.num}`,
+        onEnd: () => {
+          if (token !== sequenceToken) return;
+          afterFn();
+        }
+      });
+    }
+
+    function runStep() {
+      if (token !== sequenceToken) return;
+      const item = items[itemIndex];
+      if (!item) {
+        emitStatus(false, "");
+        if (onComplete) onComplete();
+        return;
+      }
+
+      if (pattern === "reply-only") {
+        speakReplyPhase(item, advanceAfterRepeat);
+        return;
+      }
+
+      if (pattern === "reply-pause") {
+        speakReplyPhase(item, () => {
+          if (token !== sequenceToken) return;
+          runPause(calcPause(item), item, advanceAfterRepeat);
+        });
+        return;
+      }
+
+      // cue-pause-reply (por defecto)
+      emitStatus(true, `Pie de ${item.cueSpeaker} · #${item.num}`);
+      if (onPhase) {
+        onPhase({
+          itemIndex,
+          repeatNum,
+          totalRepeats: loopSingle ? 0 : repeatsPerLine,
+          phase: "cue",
+          countdown: 0,
+          totalCountdown: 0
+        });
+      }
+      speak(item.cue, {
+        speakerId: item.cueSpeaker,
+        characterMeta: getCharacterMeta(item.cueSpeaker),
+        settings,
+        readStageDirs: Boolean(settings.readStageDirs),
+        rate,
+        keepStatusOnEnd: true,
+        statusLabel: `Pie · ${item.cueSpeaker}`,
+        onEnd: () => {
+          if (token !== sequenceToken) return;
+          runPause(calcPause(item), item, () => {
+            if (token !== sequenceToken) return;
+            speakReplyPhase(item, advanceAfterRepeat);
+          });
+        }
+      });
+    }
+
+    runStep();
     return () => {
       if (token === sequenceToken) stop();
     };
@@ -302,8 +521,11 @@
     getVoices,
     isTtsSupported,
     isRecognitionSupported,
+    isSpeaking,
+    onStatusChange,
     speak,
     speakSequence,
+    speakEchoLoop,
     stop,
     startListening,
     stopListening

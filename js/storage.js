@@ -38,6 +38,10 @@
         speechRate: 1.0,
         readStageDirs: false,
         handsFreeDelay: 6,
+        echoPattern: "cue-pause-reply",
+        echoRepeats: 1,
+        echoPauseSec: 5,
+        echoHideText: false,
         voiceMap: {}
       }
     };
@@ -144,20 +148,32 @@
     return `${scriptId}::${lineId}`;
   }
 
+  const LEITNER_INTERVALS_MS = [
+    0,
+    10 * 60 * 1000,
+    24 * 3600 * 1000,
+    3 * 24 * 3600 * 1000,
+    7 * 24 * 3600 * 1000,
+    14 * 24 * 3600 * 1000
+  ];
+
   function getLineProgress(scriptId, lineId) {
     const data = getData();
     const key = progressKey(scriptId, lineId);
-    return (
-      data.progress[key] || {
-        attempts: 0,
-        correct: 0,
-        streak: 0,
-        mastery: 0,
-        doubt: false,
-        lastSeen: null,
-        note: ""
-      }
-    );
+    const saved = data.progress[key];
+    return {
+      attempts: 0,
+      correct: 0,
+      streak: 0,
+      mastery: 0,
+      doubt: false,
+      excluded: false,
+      box: 0,
+      nextReviewAt: null,
+      lastSeen: null,
+      note: "",
+      ...(saved || {})
+    };
   }
 
   function touchStreak(data) {
@@ -180,13 +196,17 @@
     const key = progressKey(scriptId, lineId);
     const prev = getLineProgress(scriptId, lineId);
 
+    const now = Date.now();
+    const nextBox = isCorrect ? Math.min(5, (prev.box || 0) + 1) : 0;
     const next = {
       ...prev,
       attempts: prev.attempts + 1,
       correct: prev.correct + (isCorrect ? 1 : 0),
       streak: isCorrect ? prev.streak + 1 : 0,
       mastery: isCorrect ? Math.min(100, prev.mastery + 25) : Math.max(0, prev.mastery - 15),
-      lastSeen: Date.now()
+      box: nextBox,
+      nextReviewAt: now + LEITNER_INTERVALS_MS[nextBox],
+      lastSeen: now
     };
 
     if (isCorrect && (next.mastery >= 80 || next.streak >= 2)) {
@@ -246,14 +266,18 @@
     refreshDailyStats(data);
     const key = progressKey(scriptId, lineId);
     const prev = getLineProgress(scriptId, lineId);
+    const now = Date.now();
+    const nextBox = Math.max(prev.box || 0, 3);
     const next = {
       ...prev,
       attempts: prev.attempts + 1,
       correct: prev.correct + 1,
       streak: prev.streak + 1,
       mastery: Math.max(85, Math.min(100, prev.mastery + 35)),
+      box: nextBox,
+      nextReviewAt: now + LEITNER_INTERVALS_MS[nextBox],
       doubt: false,
-      lastSeen: Date.now()
+      lastSeen: now
     };
     data.progress[key] = next;
     data.profile.xp += 10;
@@ -270,6 +294,47 @@
     data.progress[key] = { ...prev, note: String(noteText || "").trim() };
     saveData(data);
     return data.progress[key];
+  }
+
+  function toggleExcluded(scriptId, lineId) {
+    const data = getData();
+    const key = progressKey(scriptId, lineId);
+    const prev = getLineProgress(scriptId, lineId);
+    const next = { ...prev, excluded: !prev.excluded };
+    data.progress[key] = next;
+    saveData(data);
+    return next.excluded;
+  }
+
+  function setExcludedBulk(scriptId, lineIds, flag) {
+    const data = getData();
+    let count = 0;
+    (lineIds || []).forEach(lineId => {
+      const key = progressKey(scriptId, lineId);
+      const prev = getLineProgress(scriptId, lineId);
+      if (prev.excluded !== Boolean(flag)) count++;
+      data.progress[key] = { ...prev, excluded: Boolean(flag) };
+    });
+    saveData(data);
+    return count;
+  }
+
+  function getExcludedIds(scriptId) {
+    const data = getData();
+    const prefix = `${scriptId}::`;
+    const excluded = new Set();
+    Object.keys(data.progress).forEach(k => {
+      if (k.startsWith(prefix) && data.progress[k] && data.progress[k].excluded) {
+        excluded.add(k.slice(prefix.length));
+      }
+    });
+    return excluded;
+  }
+
+  function isDueForReview(prog, now = Date.now()) {
+    if (!prog || prog.excluded) return false;
+    if (prog.doubt) return true;
+    return prog.nextReviewAt != null && prog.nextReviewAt <= now;
   }
 
   function setActiveScript(scriptId) {
@@ -388,6 +453,10 @@
     setDoubt,
     markMastered,
     saveNote,
+    toggleExcluded,
+    setExcludedBulk,
+    getExcludedIds,
+    isDueForReview,
     setActiveScript,
     setActiveCharacterFilter,
     addCustomScript,

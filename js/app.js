@@ -26,17 +26,22 @@ ELENA: ¿Corriendo? Pues ni siquiera estás despeinado.
 CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discutiendo?`;
 
   const app = {
-    view: "path", // 'path' | 'rehearse' | 'modes' | 'script'
+    view: "path", // 'path' | 'rehearse' | 'echo' | 'modes' | 'script'
     data: null,
     script: null,
+    rawItems: [],
     allItems: [],
+    isSpeaking: false,
+    showHeatmap: true,
 
     rehearse: {
       beatFilter: "ALL",
       order: "seq", // 'seq' | 'rand'
       onlyDoubts: false,
       index: 0,
-      revealLevel: 0,
+      revealLevel: 0, // 0 hidden, 1 initials, 2 half, 3 full, 4 sentence-by-sentence
+      sentenceRevealCount: 1,
+      showPrevContext: false,
       shuffledIds: null,
       isListening: false,
       voiceTranscript: "",
@@ -48,12 +53,30 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       handsFreeTimer: null
     },
 
+    echo: {
+      active: false,
+      beatFilter: "ALL",
+      onlyDoubts: false,
+      index: 0,
+      pattern: "cue-pause-reply",
+      repeats: 1,
+      loopSingle: false,
+      pauseSec: 5,
+      rate: 1.0,
+      hideText: false,
+      peekCurrent: false,
+      phase: "idle",
+      repeatNum: 1,
+      countdown: 0
+    },
+
     modesConfig: {
       beatFilter: "ALL",
       clozeDifficulty: "medium"
     },
 
     libreto: {
+      subView: "scene", // 'scene' | 'role'
       sceneId: null,
       search: "",
       hideMine: false,
@@ -62,10 +85,14 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       muteMineAudio: true,
       isPlayingScene: false,
       playingTurnId: null,
-      countdown: 0
+      countdown: 0,
+      roleShowCues: true,
+      roleInitialsMode: false,
+      roleShowExcluded: false
     },
 
     session: null,
+    _speedTimer: null,
 
     scriptsModal: {
       open: false,
@@ -94,7 +121,20 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     refreshScriptData() {
       this.data = S().getData();
       this.script = S().getActiveScript();
-      this.allItems = E().buildCueItems(this.script, this.getSelectedCharIds());
+      this.rawItems = E().buildCueItems(this.script, this.getSelectedCharIds());
+      const excluded = S().getExcludedIds(this.script.id);
+      this.allItems = E().filterActiveItems(this.rawItems, excluded);
+
+      // Sincronizar preferencias de Echo con ajustes guardados la primera vez
+      if (!this._echoPrefsSynced) {
+        this.echo.pattern = this.data.settings.echoPattern || "cue-pause-reply";
+        this.echo.repeats = Number(this.data.settings.echoRepeats) || 1;
+        this.echo.pauseSec = Number(this.data.settings.echoPauseSec) || 5;
+        this.echo.hideText = Boolean(this.data.settings.echoHideText);
+        this.echo.rate = Number(this.data.settings.speechRate) || 1.0;
+        this._echoPrefsSynced = true;
+      }
+
       if (!this.libreto.sceneId || !this.script.scenes.some(s => s.id === this.libreto.sceneId)) {
         this.libreto.sceneId = this.script.scenes[0] ? this.script.scenes[0].id : null;
       }
@@ -119,6 +159,17 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       return items;
     },
 
+    getEchoDeck() {
+      let items = [...this.allItems];
+      if (this.echo.beatFilter !== "ALL") {
+        items = items.filter(it => it.beatId === this.echo.beatFilter);
+      }
+      if (this.echo.onlyDoubts) {
+        items = items.filter(it => S().getLineProgress(this.script.id, it.id).doubt);
+      }
+      return items;
+    },
+
     getModesScopeItems() {
       let items = [...this.allItems];
       const f = this.modesConfig.beatFilter;
@@ -133,6 +184,9 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
               S().getLineProgress(this.script.id, b.id).mastery
           )
           .slice(0, Math.min(12, items.length));
+      } else if (f === "DUE") {
+        const now = Date.now();
+        items = items.filter(it => S().isDueForReview(S().getLineProgress(this.script.id, it.id), now));
       } else if (f !== "ALL") {
         items = items.filter(it => it.beatId === f);
       }
@@ -148,7 +202,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     clearTimeout(app._toastTimer);
     app._toastTimer = setTimeout(() => {
       el.classList.remove("show");
-    }, 2400);
+    }, 2600);
   }
 
   function applyThemeAndFont() {
@@ -157,14 +211,34 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     document.documentElement.style.setProperty("--font-scale", s.fontScale || 1);
   }
 
+  function updateAudioStopBar(active, label) {
+    app.isSpeaking = active;
+    const bar = document.getElementById("audioStopBar");
+    const lbl = document.getElementById("audioStopLabel");
+    const hdrBtn = document.getElementById("headerStopAudioBtn");
+
+    if (bar && lbl) {
+      if (active) {
+        lbl.textContent = label || "Reproduciendo audio...";
+        bar.classList.remove("hidden");
+      } else {
+        bar.classList.add("hidden");
+      }
+    }
+    if (hdrBtn) {
+      hdrBtn.classList.toggle("hidden", !active);
+    }
+  }
+
   function renderHeader() {
     document.getElementById("headerScriptTitle").textContent = app.script.title;
     document.getElementById("headerScriptSub").textContent = app.script.subtitle || "";
     document.getElementById("headerStreak").textContent = app.data.profile.streakDays || 0;
     document.getElementById("headerXp").textContent = app.data.profile.xp || 0;
 
+    const navView = app.view === "echo" ? "modes" : app.view;
     document.querySelectorAll(".nav-tab").forEach(btn => {
-      btn.classList.toggle("active", btn.dataset.nav === app.view);
+      btn.classList.toggle("active", btn.dataset.nav === navView);
     });
   }
 
@@ -180,6 +254,8 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       container.innerHTML = V().renderPathView(app);
     } else if (app.view === "rehearse") {
       container.innerHTML = V().renderRehearseView(app);
+    } else if (app.view === "echo") {
+      container.innerHTML = V().renderEchoView(app);
     } else if (app.view === "modes") {
       container.innerHTML = V().renderModesView(app);
     } else {
@@ -233,6 +309,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       settings: app.data.settings,
       readStageDirs: app.data.settings.readStageDirs,
       rate: app.data.settings.speechRate,
+      statusLabel: `Pie de ${item.cueSpeaker}`,
       onEmpty: msg => showToast(msg)
     });
   }
@@ -246,6 +323,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       settings: app.data.settings,
       readStageDirs: app.data.settings.readStageDirs,
       rate: app.data.settings.speechRate,
+      statusLabel: `${item.characterName} #${item.num}`,
       onEmpty: msg => showToast(msg)
     });
   }
@@ -259,7 +337,27 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       clearInterval(app.rehearse.handsFreeTimer);
       app.rehearse.handsFreeTimer = null;
     }
+  }
+
+  function stopEchoLoop() {
+    app.echo.active = false;
+    app.echo.phase = "idle";
+    app.echo.countdown = 0;
+  }
+
+  function stopLibretoAudio() {
+    app.libreto.isPlayingScene = false;
+    app.libreto.playingTurnId = null;
+    app.libreto.countdown = 0;
+  }
+
+  function stopAllAudio() {
+    stopHandsFree();
+    stopEchoLoop();
+    stopLibretoAudio();
     SP().stop();
+    SP().stopListening();
+    app.rehearse.isListening = false;
   }
 
   function runHandsFreeStep() {
@@ -267,7 +365,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     const token = app.rehearse.handsFreeToken;
     const deck = app.getRehearseDeck();
     if (deck.length === 0) {
-      stopHandsFree();
+      stopAllAudio();
       renderMain();
       return;
     }
@@ -286,6 +384,8 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       settings: app.data.settings,
       readStageDirs: app.data.settings.readStageDirs,
       rate: app.data.settings.speechRate,
+      keepStatusOnEnd: true,
+      statusLabel: `Manos Libres · ${item.cueSpeaker}`,
       onEnd: () => {
         if (!app.rehearse.handsFreeActive || token !== app.rehearse.handsFreeToken) return;
         const words = item.cleanReply.split(/\s+/).filter(Boolean).length;
@@ -293,6 +393,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
         let remaining = Math.max(3, Math.min(20, Math.round(base + words * 0.25)));
         app.rehearse.handsFreeStatus = `¡Tu turno (${item.characterName})! Di tu réplica en voz alta`;
         app.rehearse.handsFreeCountdown = remaining;
+        updateAudioStopBar(true, `Manos Libres · Tu turno (${remaining}s)`);
         renderMain();
 
         app.rehearse.handsFreeTimer = setInterval(() => {
@@ -302,6 +403,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
           }
           remaining--;
           app.rehearse.handsFreeCountdown = remaining;
+          updateAudioStopBar(true, `Manos Libres · Tu turno (${Math.max(0, remaining)}s)`);
           if (remaining <= 0) {
             clearInterval(app.rehearse.handsFreeTimer);
             app.rehearse.handsFreeTimer = null;
@@ -315,7 +417,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
                 app.rehearse.index++;
                 runHandsFreeStep();
               } else {
-                stopHandsFree();
+                stopAllAudio();
                 showToast("🎧 Ronda Manos Libres completada");
                 renderMain();
               }
@@ -328,18 +430,44 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     });
   }
 
-  function stopLibretoAudio() {
-    app.libreto.isPlayingScene = false;
-    app.libreto.playingTurnId = null;
-    app.libreto.countdown = 0;
-    SP().stop();
+  function startEchoLoop() {
+    const deck = app.getEchoDeck();
+    if (deck.length === 0) {
+      showToast("No hay frases activas para reproducir");
+      return;
+    }
+    stopAllAudio();
+    app.echo.active = true;
+    app.echo.peekCurrent = false;
+
+    SP().speakEchoLoop(deck, {
+      startIndex: Math.min(app.echo.index, deck.length - 1),
+      pattern: app.echo.pattern,
+      repeatsPerLine: app.echo.repeats,
+      loopSingle: app.echo.loopSingle,
+      pauseSec: app.echo.pauseSec,
+      rate: app.echo.rate,
+      settings: app.data.settings,
+      getCharacterMeta: spk => E().getCharMeta(app.script, spk),
+      onPhase: info => {
+        app.echo.index = info.itemIndex;
+        app.echo.repeatNum = info.repeatNum;
+        app.echo.phase = info.phase;
+        app.echo.countdown = info.countdown;
+        if (app.view === "echo") renderMain();
+      },
+      onComplete: () => {
+        stopEchoLoop();
+        showToast("🔁 Sesión de Escuchar y Repetir completada");
+        if (app.view === "echo") renderMain();
+      }
+    });
   }
 
   function startLibretoAudio() {
     const scene = app.script.scenes.find(s => s.id === app.libreto.sceneId) || app.script.scenes[0];
     if (!scene) return;
-    stopHandsFree();
-    stopLibretoAudio();
+    stopAllAudio();
 
     const mySet = new Set(app.script.myCharacters || []);
     const turns = scene.turns.map(t => ({
@@ -374,7 +502,15 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
   }
 
   // ================= SESIÓN DUOLINGO =================
+  function stopSpeedTimer() {
+    if (app._speedTimer) {
+      clearInterval(app._speedTimer);
+      app._speedTimer = null;
+    }
+  }
+
   function initExerciseState(sess) {
+    stopSpeedTimer();
     const ex = sess.queue[sess.index];
     sess.checked = false;
     sess.lastCorrect = false;
@@ -385,8 +521,27 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     sess.orderSelected = [];
     sess.flUnlockedCount = 0;
     sess.flMistakes = 0;
+    sess.freeRecallText = "";
+    sess.freeRecallEval = null;
+    sess.speedRevealed = false;
+    sess.speedElapsed = 0;
+    sess.speedStartTime = Date.now();
 
-    if (ex && app.data.settings.autoSpeakCue && ex.type !== "quiz-cue") {
+    if (ex && ex.type === "speed-cue") {
+      app._speedTimer = setInterval(() => {
+        if (!app.session || app.session.speedRevealed || app.session.checked) {
+          stopSpeedTimer();
+          return;
+        }
+        app.session.speedElapsed = (Date.now() - app.session.speedStartTime) / 1000;
+        const pill = document.getElementById("speedTimerPill");
+        if (pill) {
+          pill.textContent = `⏱ ${app.session.speedElapsed.toFixed(1)}s`;
+        }
+      }, 100);
+    }
+
+    if (ex && (app.data.settings.autoSpeakCue || ex.type === "speed-cue") && ex.type !== "quiz-cue") {
       setTimeout(() => speakItemCue(ex.item), 180);
     }
   }
@@ -396,8 +551,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       showToast("No hay ejercicios disponibles con este filtro");
       return;
     }
-    stopHandsFree();
-    stopLibretoAudio();
+    stopAllAudio();
     app.session = {
       title,
       lessonKey,
@@ -410,6 +564,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       hearts: 5,
       wrongIds: [],
       wrongExercises: [],
+      reactionTimes: [],
       finished: false,
       checked: false,
       lastCorrect: false,
@@ -419,9 +574,47 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       clozeTypingMode: false,
       orderSelected: [],
       flUnlockedCount: 0,
-      flMistakes: 0
+      flMistakes: 0,
+      freeRecallText: "",
+      freeRecallEval: null,
+      speedRevealed: false,
+      speedElapsed: 0,
+      speedStartTime: Date.now()
     };
     initExerciseState(app.session);
+    renderSession();
+  }
+
+  function applyExerciseOutcome(isCorrect, ex) {
+    const sess = app.session;
+    sess.checked = true;
+    sess.lastCorrect = isCorrect;
+
+    if (isCorrect) {
+      sess.combo++;
+      if (sess.combo > sess.bestCombo) sess.bestCombo = sess.combo;
+      sess.xpEarned += 10;
+      S().recordAttempt(app.script.id, ex.item.id, true, 10);
+      U().playTone("success", app.data.settings.sfx);
+    } else {
+      sess.combo = 0;
+      if (app.data.settings.heartsEnabled) {
+        sess.hearts = Math.max(0, sess.hearts - 1);
+      }
+      if (!sess.wrongIds.includes(ex.item.id)) {
+        sess.wrongIds.push(ex.item.id);
+        sess.wrongExercises.push(ex);
+      }
+      // Reencolar automáticamente al final de la sesión (máximo 1 vez)
+      if (!ex._isRetry) {
+        sess.queue.push({ ...ex, _isRetry: true });
+      }
+      S().recordAttempt(app.script.id, ex.item.id, false, 0);
+      U().playTone("error", app.data.settings.sfx);
+    }
+
+    app.refreshScriptData();
+    renderHeader();
     renderSession();
   }
 
@@ -451,36 +644,17 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       isCorrect = userClean === solClean;
     } else if (ex.type === "first-letter") {
       isCorrect = (sess.flMistakes || 0) <= Math.max(1, Math.floor(ex.words.length * 0.25));
+    } else if (ex.type === "free-recall") {
+      const res = U().compareSpokenText(ex.item.reply, sess.freeRecallText || "");
+      sess.freeRecallEval = res;
+      isCorrect = res.scorePct >= 80;
     }
 
-    sess.checked = true;
-    sess.lastCorrect = isCorrect;
-
-    if (isCorrect) {
-      sess.combo++;
-      if (sess.combo > sess.bestCombo) sess.bestCombo = sess.combo;
-      sess.xpEarned += 10;
-      S().recordAttempt(app.script.id, ex.item.id, true, 10);
-      U().playTone("success", app.data.settings.sfx);
-    } else {
-      sess.combo = 0;
-      if (app.data.settings.heartsEnabled) {
-        sess.hearts = Math.max(0, sess.hearts - 1);
-      }
-      if (!sess.wrongIds.includes(ex.item.id)) {
-        sess.wrongIds.push(ex.item.id);
-        sess.wrongExercises.push(ex);
-      }
-      S().recordAttempt(app.script.id, ex.item.id, false, 0);
-      U().playTone("error", app.data.settings.sfx);
-    }
-
-    app.refreshScriptData();
-    renderHeader();
-    renderSession();
+    applyExerciseOutcome(isCorrect, ex);
   }
 
   function advanceSession() {
+    stopSpeedTimer();
     const sess = app.session;
     if (!sess) return;
     if (app.data.settings.heartsEnabled && sess.hearts <= 0) {
@@ -507,7 +681,6 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
   document.addEventListener("click", async e => {
     const target = e.target.closest("[data-action], .nav-tab");
     if (!target) {
-      // Cerrar modales al hacer click fuera de .modal-sheet
       if (e.target.id === "scriptsModal") {
         app.scriptsModal.open = false;
         renderModals();
@@ -522,9 +695,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     if (target.classList.contains("nav-tab")) {
       const nextView = target.dataset.nav;
       if (nextView && nextView !== app.view) {
-        stopHandsFree();
-        stopLibretoAudio();
-        SP().stopListening();
+        stopAllAudio();
         app.view = nextView;
         renderMain();
       }
@@ -534,20 +705,102 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     const action = target.dataset.action;
     if (!action) return;
 
+    // Detener todo el audio globalmente
+    if (action === "stop-all-audio") {
+      stopAllAudio();
+      showToast("⏹ Audio detenido");
+      if (app.session) renderSession();
+      else renderMain();
+      return;
+    }
+
     // Selección de personaje
     if (action === "select-char") {
-      stopHandsFree();
+      stopAllAudio();
       S().setActiveCharacterFilter(target.dataset.char);
       app.rehearse.index = 0;
       app.rehearse.revealLevel = 0;
+      app.rehearse.sentenceRevealCount = 1;
       app.rehearse.beatFilter = "ALL";
       app.rehearse.shuffledIds = null;
+      app.echo.index = 0;
+      app.echo.beatFilter = "ALL";
       app.modesConfig.beatFilter = "ALL";
       renderMain();
       return;
     }
 
+    // Exclusiones (quitar frases / canciones / restaurar)
+    if (action === "toggle-exclude-line") {
+      const lineId = target.dataset.lineId;
+      const isExcluded = S().toggleExcluded(app.script.id, lineId);
+      showToast(isExcluded ? "🚫 Frase omitida de los ensayos" : "↩️ Frase incluida de nuevo");
+      if (app.echo.active) {
+        stopAllAudio();
+      }
+      renderMain();
+      if (app.settingsModal.open) renderModals();
+      return;
+    }
+
+    if (action === "exclude-songs") {
+      const songIds = app.rawItems.filter(it => it.isSong).map(it => it.id);
+      const count = S().setExcludedBulk(app.script.id, songIds, true);
+      showToast(count > 0 ? `🎵 ${count} canción(es) omitida(s)` : "No había canciones activas");
+      app.rehearse.index = 0;
+      app.echo.index = 0;
+      renderMain();
+      if (app.settingsModal.open) renderModals();
+      return;
+    }
+
+    if (action === "restore-all-excluded") {
+      const allIds = app.rawItems.map(it => it.id);
+      const count = S().setExcludedBulk(app.script.id, allIds, false);
+      showToast(`↩️ ${count} frase(s) restaurada(s)`);
+      renderMain();
+      if (app.settingsModal.open) renderModals();
+      return;
+    }
+
     // RUTA
+    if (action === "path-toggle-heatmap") {
+      app.showHeatmap = !app.showHeatmap;
+      renderMain();
+      return;
+    }
+
+    if (action === "heatmap-jump") {
+      stopAllAudio();
+      const lineId = target.dataset.lineId;
+      const ch = target.dataset.char;
+      if (
+        app.data.activeCharacterFilter !== "ALL_MINE" &&
+        app.data.activeCharacterFilter !== ch
+      ) {
+        S().setActiveCharacterFilter(ch);
+      }
+      // Si estaba omitida, preguntar/restaurar automáticamente para poder ensayarla
+      const prog = S().getLineProgress(app.script.id, lineId);
+      if (prog.excluded) {
+        S().toggleExcluded(app.script.id, lineId);
+        showToast("↩️ Frase restaurada para ensayar");
+      }
+      app.refreshScriptData();
+      app.rehearse.beatFilter = "ALL";
+      app.rehearse.onlyDoubts = false;
+      app.rehearse.order = "seq";
+      const deck = app.getRehearseDeck();
+      const idx = deck.findIndex(it => it.id === lineId);
+      app.rehearse.index = idx >= 0 ? idx : 0;
+      app.rehearse.revealLevel = 0;
+      app.rehearse.sentenceRevealCount = 1;
+      app.view = "rehearse";
+      renderMain();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+
     if (action === "start-beat-lesson") {
       const beatItems = app.allItems.filter(it => it.beatId === target.dataset.beatId);
       const beatObj =
@@ -563,7 +816,17 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       app.rehearse.beatFilter = target.dataset.beatId;
       app.rehearse.index = 0;
       app.rehearse.revealLevel = 0;
+      app.rehearse.sentenceRevealCount = 1;
       app.view = "rehearse";
+      renderMain();
+      return;
+    }
+
+    if (action === "echo-beat") {
+      stopAllAudio();
+      app.echo.beatFilter = target.dataset.beatId;
+      app.echo.index = 0;
+      app.view = "echo";
       renderMain();
       return;
     }
@@ -578,10 +841,11 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     }
 
     if (action === "start-smart-review") {
-      const doubts = app.allItems.filter(it => S().getLineProgress(app.script.id, it.id).doubt);
+      const now = Date.now();
+      const due = app.allItems.filter(it => S().isDueForReview(S().getLineProgress(app.script.id, it.id), now));
       const pool =
-        doubts.length >= 2
-          ? doubts
+        due.length >= 2
+          ? due
           : app.allItems
               .slice()
               .sort(
@@ -595,7 +859,31 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     }
 
     if (action === "go-rehearse") {
+      stopAllAudio();
       app.view = "rehearse";
+      renderMain();
+      return;
+    }
+
+    if (action === "go-path") {
+      stopAllAudio();
+      app.view = "path";
+      renderMain();
+      return;
+    }
+
+    if (action === "open-echo-view") {
+      stopAllAudio();
+      app.echo.index = 0;
+      app.view = "echo";
+      renderMain();
+      return;
+    }
+
+    if (action === "open-full-role") {
+      stopAllAudio();
+      app.libreto.subView = "role";
+      app.view = "script";
       renderMain();
       return;
     }
@@ -606,6 +894,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       app.rehearse.shuffledIds = null;
       app.rehearse.index = 0;
       app.rehearse.revealLevel = 0;
+      app.rehearse.sentenceRevealCount = 1;
       renderMain();
       return;
     }
@@ -614,6 +903,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       app.rehearse.onlyDoubts = !app.rehearse.onlyDoubts;
       app.rehearse.index = 0;
       app.rehearse.revealLevel = 0;
+      app.rehearse.sentenceRevealCount = 1;
       renderMain();
       return;
     }
@@ -622,6 +912,12 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       app.rehearse.onlyDoubts = false;
       app.rehearse.beatFilter = "ALL";
       app.rehearse.index = 0;
+      renderMain();
+      return;
+    }
+
+    if (action === "rehearse-toggle-context") {
+      app.rehearse.showPrevContext = !app.rehearse.showPrevContext;
       renderMain();
       return;
     }
@@ -636,6 +932,14 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     if (action === "rehearse-set-reveal") {
       U().playTone("flip", app.data.settings.sfx);
       app.rehearse.revealLevel = Number(target.dataset.level);
+      app.rehearse.sentenceRevealCount = 1;
+      renderMain();
+      return;
+    }
+
+    if (action === "rehearse-next-sentence") {
+      U().playTone("tap", app.data.settings.sfx);
+      app.rehearse.sentenceRevealCount = (app.rehearse.sentenceRevealCount || 1) + 1;
       renderMain();
       return;
     }
@@ -654,9 +958,10 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
 
     if (action === "toggle-handsfree") {
       if (app.rehearse.handsFreeActive) {
-        stopHandsFree();
+        stopAllAudio();
         renderMain();
       } else {
+        stopAllAudio();
         app.rehearse.handsFreeActive = true;
         app.rehearse.handsFreeToken++;
         runHandsFreeStep();
@@ -729,6 +1034,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       } else {
         S().recordAttempt(app.script.id, item.id, false, 0);
         app.rehearse.revealLevel = 0;
+        app.rehearse.sentenceRevealCount = 1;
         app.rehearse.voiceEval = null;
         app.rehearse.voiceTranscript = "";
         renderMain();
@@ -737,6 +1043,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
 
       app.rehearse.voiceEval = null;
       app.rehearse.voiceTranscript = "";
+      app.rehearse.sentenceRevealCount = 1;
       if (app.rehearse.index < deck.length - 1) {
         app.rehearse.index++;
         app.rehearse.revealLevel = 0;
@@ -757,6 +1064,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       const deck = app.getRehearseDeck();
       app.rehearse.index = app.rehearse.index < deck.length - 1 ? app.rehearse.index + 1 : 0;
       app.rehearse.revealLevel = 0;
+      app.rehearse.sentenceRevealCount = 1;
       app.rehearse.voiceEval = null;
       app.rehearse.voiceTranscript = "";
       renderMain();
@@ -769,6 +1077,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       if (app.rehearse.index > 0) {
         app.rehearse.index--;
         app.rehearse.revealLevel = 0;
+        app.rehearse.sentenceRevealCount = 1;
         app.rehearse.voiceEval = null;
         app.rehearse.voiceTranscript = "";
         renderMain();
@@ -780,9 +1089,105 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     if (action === "rehearse-restart") {
       app.rehearse.index = 0;
       app.rehearse.revealLevel = 0;
+      app.rehearse.sentenceRevealCount = 1;
       app.rehearse.shuffledIds = null;
       renderMain();
       showToast("Ronda reiniciada");
+      return;
+    }
+
+    // ESTUDIO ESCUCHAR Y REPETIR
+    if (action === "echo-toggle-doubts") {
+      stopAllAudio();
+      app.echo.onlyDoubts = !app.echo.onlyDoubts;
+      app.echo.index = 0;
+      renderMain();
+      return;
+    }
+
+    if (action === "echo-pattern") {
+      app.echo.pattern = target.dataset.pattern;
+      S().updateSettings({ echoPattern: app.echo.pattern });
+      if (app.echo.active) startEchoLoop();
+      else renderMain();
+      return;
+    }
+
+    if (action === "echo-repeats") {
+      app.echo.loopSingle = false;
+      app.echo.repeats = Number(target.dataset.val) || 1;
+      S().updateSettings({ echoRepeats: app.echo.repeats });
+      if (app.echo.active) startEchoLoop();
+      else renderMain();
+      return;
+    }
+
+    if (action === "echo-toggle-loop-single") {
+      app.echo.loopSingle = !app.echo.loopSingle;
+      if (app.echo.active) startEchoLoop();
+      else renderMain();
+      return;
+    }
+
+    if (action === "echo-toggle-hide") {
+      app.echo.hideText = !app.echo.hideText;
+      app.echo.peekCurrent = false;
+      S().updateSettings({ echoHideText: app.echo.hideText });
+      renderMain();
+      return;
+    }
+
+    if (action === "echo-peek") {
+      app.echo.peekCurrent = true;
+      renderMain();
+      return;
+    }
+
+    if (action === "echo-start") {
+      startEchoLoop();
+      return;
+    }
+
+    if (action === "echo-stop") {
+      stopAllAudio();
+      renderMain();
+      return;
+    }
+
+    if (action === "echo-repeat-current") {
+      const wasActive = app.echo.active;
+      startEchoLoop();
+      if (!wasActive) showToast("🔁 Reproduciendo esta intervención");
+      return;
+    }
+
+    if (action === "echo-prev") {
+      const wasActive = app.echo.active;
+      if (app.echo.index > 0) app.echo.index--;
+      app.echo.peekCurrent = false;
+      if (wasActive) startEchoLoop();
+      else renderMain();
+      return;
+    }
+
+    if (action === "echo-next") {
+      const deck = app.getEchoDeck();
+      const wasActive = app.echo.active;
+      if (app.echo.index < deck.length - 1) app.echo.index++;
+      app.echo.peekCurrent = false;
+      if (wasActive) startEchoLoop();
+      else renderMain();
+      return;
+    }
+
+    if (action === "echo-toggle-doubt") {
+      const deck = app.getEchoDeck();
+      const item = deck[app.echo.index];
+      if (item) {
+        const isD = S().toggleDoubt(app.script.id, item.id);
+        showToast(isD ? "★ Marcada como dudosa" : "Quitada de dudosas");
+        renderMain();
+      }
       return;
     }
 
@@ -803,15 +1208,24 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
         order: "Ordenar la Frase",
         "quiz-reply": "Test de Réplicas",
         "quiz-cue": "Test de Pies",
-        "first-letter": "Iniciales Rápidas"
+        "first-letter": "Iniciales Rápidas",
+        "free-recall": "Escribir de Memoria Libre",
+        "speed-cue": "Ritmo Escénico"
       };
       startSession(titles[mode] || "Entrenamiento", exs);
       return;
     }
 
-    // LIBRETO
+    // LIBRETO & PERSONAJE COMPLETO
+    if (action === "libreto-subview") {
+      stopAllAudio();
+      app.libreto.subView = target.dataset.subview === "role" ? "role" : "scene";
+      renderMain();
+      return;
+    }
+
     if (action === "libreto-scene") {
-      stopLibretoAudio();
+      stopAllAudio();
       app.libreto.sceneId = target.dataset.sceneId;
       renderMain();
       return;
@@ -836,6 +1250,35 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       return;
     }
 
+    if (action === "role-toggle-cues") {
+      app.libreto.roleShowCues = !app.libreto.roleShowCues;
+      renderMain();
+      return;
+    }
+
+    if (action === "role-toggle-initials") {
+      app.libreto.roleInitialsMode = !app.libreto.roleInitialsMode;
+      renderMain();
+      return;
+    }
+
+    if (action === "role-toggle-show-excluded") {
+      app.libreto.roleShowExcluded = !app.libreto.roleShowExcluded;
+      renderMain();
+      return;
+    }
+
+    if (action === "role-print") {
+      window.print();
+      return;
+    }
+
+    if (action === "role-speak-line") {
+      const it = app.rawItems.find(r => r.id === target.dataset.lineId);
+      if (it) speakItemReply(it);
+      return;
+    }
+
     if (action === "libreto-speak-turn") {
       const scene = app.script.scenes.find(s => s.id === app.libreto.sceneId);
       const turn = scene && scene.turns.find(t => t.id === target.dataset.turnId);
@@ -845,7 +1288,8 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
           characterMeta: E().getCharMeta(app.script, turn.speaker),
           settings: app.data.settings,
           readStageDirs: app.data.settings.readStageDirs,
-          rate: app.data.settings.speechRate
+          rate: app.data.settings.speechRate,
+          statusLabel: turn.speaker
         });
       }
       return;
@@ -859,13 +1303,17 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     }
 
     if (action === "libreto-jump") {
-      stopLibretoAudio();
+      stopAllAudio();
       const ch = target.dataset.char;
       if (
         app.data.activeCharacterFilter !== "ALL_MINE" &&
         app.data.activeCharacterFilter !== ch
       ) {
         S().setActiveCharacterFilter(ch);
+      }
+      const prog = S().getLineProgress(app.script.id, target.dataset.turnId);
+      if (prog.excluded) {
+        S().toggleExcluded(app.script.id, target.dataset.turnId);
       }
       app.refreshScriptData();
       app.rehearse.beatFilter = "ALL";
@@ -875,6 +1323,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       const idx = deck.findIndex(it => it.id === target.dataset.turnId);
       app.rehearse.index = idx >= 0 ? idx : 0;
       app.rehearse.revealLevel = 0;
+      app.rehearse.sentenceRevealCount = 1;
       app.view = "rehearse";
       renderMain();
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -887,14 +1336,15 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     }
 
     if (action === "libreto-stop-audio") {
-      stopLibretoAudio();
+      stopAllAudio();
       renderMain();
       return;
     }
 
     // SESIÓN DUOLINGO
     if (action === "session-close") {
-      SP().stop();
+      stopSpeedTimer();
+      stopAllAudio();
       app.session = null;
       renderSession();
       renderMain();
@@ -993,6 +1443,27 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       return;
     }
 
+    if (action === "speed-cue-reveal") {
+      const sess = app.session;
+      if (!sess || sess.checked) return;
+      stopSpeedTimer();
+      sess.speedElapsed = (Date.now() - sess.speedStartTime) / 1000;
+      sess.speedRevealed = true;
+      U().playTone("flip", app.data.settings.sfx);
+      renderSession();
+      return;
+    }
+
+    if (action === "speed-cue-grade") {
+      const sess = app.session;
+      if (!sess || sess.checked) return;
+      const ex = sess.queue[sess.index];
+      const ok = target.dataset.ok === "1";
+      sess.reactionTimes.push(sess.speedElapsed || 0);
+      applyExerciseOutcome(ok, ex);
+      return;
+    }
+
     if (action === "session-check") {
       checkCurrentExercise();
       return;
@@ -1009,7 +1480,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     }
 
     if (action === "session-retry-wrong") {
-      const wrongExs = app.session ? app.session.wrongExercises : [];
+      const wrongExs = app.session ? app.session.wrongExercises.map(e2 => ({ ...e2, _isRetry: false })) : [];
       if (wrongExs.length > 0) {
         startSession("Repaso de falladas", wrongExs);
       }
@@ -1031,11 +1502,12 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     }
 
     if (action === "script-activate") {
-      stopHandsFree();
-      stopLibretoAudio();
+      stopAllAudio();
       S().setActiveScript(target.dataset.scriptId);
       app.rehearse.index = 0;
       app.rehearse.beatFilter = "ALL";
+      app.echo.index = 0;
+      app.echo.beatFilter = "ALL";
       app.scriptsModal.open = false;
       renderModals();
       renderMain();
@@ -1188,7 +1660,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     }
   });
 
-  // Eventos de input (búsqueda, notas, iniciales rápidas, cloze typing)
+  // Eventos de input
   document.addEventListener("input", e => {
     const target = e.target;
     const action = target.dataset.action;
@@ -1210,11 +1682,18 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       return;
     }
 
+    if (action === "free-recall-input") {
+      if (!app.session) return;
+      app.session.freeRecallText = target.value;
+      const btn = document.querySelector('[data-action="session-check"]');
+      if (btn) btn.disabled = target.value.trim().length === 0;
+      return;
+    }
+
     if (action === "cloze-type-input") {
       if (!app.session) return;
       const bi = Number(target.dataset.blankIdx);
       app.session.clozeAnswers[bi] = target.value;
-      // Habilitar botón comprobar sin perder foco del input
       const ex = app.session.queue[app.session.index];
       const canCheck = ex.blanks.every(b => Boolean((app.session.clozeAnswers || {})[b.blankIndex]));
       const btn = document.querySelector('[data-action="session-check"]');
@@ -1252,6 +1731,13 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       return;
     }
 
+    if (action === "echo-pause-range") {
+      app.echo.pauseSec = Number(target.value);
+      S().updateSettings({ echoPauseSec: app.echo.pauseSec });
+      renderMain();
+      return;
+    }
+
     if (action === "setting-rate") {
       S().updateSettings({ speechRate: Number(target.value) });
       app.refreshScriptData();
@@ -1267,7 +1753,7 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     }
   });
 
-  // Eventos change (selects, checkboxes, file uploads)
+  // Eventos change
   document.addEventListener("change", async e => {
     const target = e.target;
     const action = target.dataset.action;
@@ -1277,8 +1763,24 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
       app.rehearse.beatFilter = target.value;
       app.rehearse.index = 0;
       app.rehearse.revealLevel = 0;
+      app.rehearse.sentenceRevealCount = 1;
       app.rehearse.shuffledIds = null;
       renderMain();
+      return;
+    }
+
+    if (action === "echo-beat-filter") {
+      stopAllAudio();
+      app.echo.beatFilter = target.value;
+      app.echo.index = 0;
+      renderMain();
+      return;
+    }
+
+    if (action === "echo-rate") {
+      app.echo.rate = Number(target.value) || 1.0;
+      if (app.echo.active) startEchoLoop();
+      else renderMain();
       return;
     }
 
@@ -1371,13 +1873,21 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
     }
     if (app.session) {
       if (e.key === "Escape") {
-        SP().stop();
+        stopSpeedTimer();
+        stopAllAudio();
         app.session = null;
         renderSession();
       } else if (e.key === "Enter") {
         if (app.session.checked) advanceSession();
         else checkCurrentExercise();
       }
+      return;
+    }
+
+    if (e.key === "Escape" && app.isSpeaking) {
+      stopAllAudio();
+      showToast("⏹ Audio detenido");
+      renderMain();
       return;
     }
 
@@ -1392,15 +1902,18 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
         } else if (deck.length > 0) {
           app.rehearse.index = app.rehearse.index < deck.length - 1 ? app.rehearse.index + 1 : 0;
           app.rehearse.revealLevel = 0;
+          app.rehearse.sentenceRevealCount = 1;
           renderMain();
         }
       } else if (e.code === "ArrowRight" && deck.length > 0) {
         app.rehearse.index = app.rehearse.index < deck.length - 1 ? app.rehearse.index + 1 : 0;
         app.rehearse.revealLevel = 0;
+        app.rehearse.sentenceRevealCount = 1;
         renderMain();
       } else if (e.code === "ArrowLeft" && app.rehearse.index > 0) {
         app.rehearse.index--;
         app.rehearse.revealLevel = 0;
+        app.rehearse.sentenceRevealCount = 1;
         renderMain();
       } else if (e.key.toLowerCase() === "r" && deck.length > 0) {
         speakItemCue(deck[app.rehearse.index]);
@@ -1412,6 +1925,15 @@ CARLOS: Es que llevo gomina de titanio. Bueno, ¿pedimos algo o seguimos discuti
   });
 
   window.addEventListener("DOMContentLoaded", () => {
+    SP().onStatusChange((active, label) => {
+      updateAudioStopBar(active, label);
+      const tag = document.activeElement ? document.activeElement.tagName : "";
+      if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+        if (app.session) renderSession();
+        else if (app.view === "rehearse" || app.view === "script") renderMain();
+      }
+    });
+
     document.getElementById("btnOpenScripts").addEventListener("click", () => {
       app.scriptsModal.open = true;
       renderModals();

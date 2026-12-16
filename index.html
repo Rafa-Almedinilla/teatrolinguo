@@ -29,6 +29,7 @@
       </nav>
 
       <div class="header-stats">
+        <button id="headerStopAudioBtn" class="icon-btn hidden" data-action="stop-all-audio" title="Detener audio ahora" aria-label="Detener audio" style="background:#F43F5E;color:#fff;border-color:#BE123C;">⏹</button>
         <span class="stat-pill" title="Racha de días seguidos">
           <span>🔥</span>
           <span id="headerStreak">1</span>
@@ -79,6 +80,13 @@
 
   <!-- MODAL DE AJUSTES -->
   <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"></div>
+
+  <!-- BARRA FLOTANTE DE DETENER AUDIO -->
+  <div id="audioStopBar" class="audio-stop-bar hidden" role="status" aria-live="polite">
+    <span class="audio-stop-dot"></span>
+    <span id="audioStopLabel" class="audio-stop-label">Reproduciendo audio...</span>
+    <button type="button" class="duo-btn duo-btn-rose duo-btn-sm" data-action="stop-all-audio">⏹ Detener audio</button>
+  </div>
 
   <!-- TOAST -->
   <div id="toast" class="toast"></div>
